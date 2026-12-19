@@ -72,36 +72,76 @@ def convert_to_wav_16k(input_path: str, output_path: str) -> None:
         )
 
 
+def _split_chunks(text: str, max_len: int) -> list[str]:
+    if len(text) <= max_len:
+        return [text]
+    chunks: list[str] = []
+    current = ""
+    for part in text.replace("\n", " \n ").split(" "):
+        if not part:
+            continue
+        candidate = (current + " " + part).strip() if current else part
+        if len(candidate) > max_len and current:
+            chunks.append(current)
+            current = part
+        else:
+            current = candidate
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _translate_mymemory(text: str, source: str, target: str) -> str:
+    src = "en" if source == "en" else ("vi" if source == "vi" else "autodetect")
+    if src == "autodetect":
+        return ""
+    translated_parts: list[str] = []
+    with httpx.Client(timeout=12.0) as client:
+        for chunk in _split_chunks(text, 450):
+            resp = client.get(
+                "https://api.mymemory.translated.net/get",
+                params={"q": chunk, "langpair": f"{src}|{target}"},
+            )
+            if resp.status_code != 200:
+                return ""
+            data = resp.json()
+            if data.get("responseStatus") not in (200, "200"):
+                return ""
+            t = (data.get("responseData") or {}).get("translatedText") or ""
+            if not t or "MYMEMORY WARNING" in t.upper():
+                return ""
+            translated_parts.append(t.strip())
+    return " ".join(translated_parts).strip()
+
+
 def translate_text(text: str, source: str, target: str) -> str:
     cleaned = (text or "").strip()
     if not cleaned:
         return ""
     if source == target:
         return cleaned
+
+    # Tier 1: MyMemory API (reliable from datacenter IPs)
     try:
-        # GoogleTranslator handles chunks cleanly up to ~4500 chars
-        if len(cleaned) <= 4500:
-            return GoogleTranslator(source=source, target=target).translate(cleaned) or cleaned
-        chunks = []
-        current = []
-        length = 0
-        for sentence in cleaned.split(". "):
-            if length + len(sentence) > 4000 and current:
-                chunks.append(". ".join(current))
-                current = [sentence]
-                length = len(sentence)
-            else:
-                current.append(sentence)
-                length += len(sentence) + 2
-        if current:
-            chunks.append(". ".join(current))
+        res = _translate_mymemory(cleaned, source, target)
+        if res:
+            return res
+    except Exception:
+        pass
+
+    # Tier 2: GoogleTranslator fallback
+    try:
         translated_parts = [
             GoogleTranslator(source=source, target=target).translate(chunk) or chunk
-            for chunk in chunks
+            for chunk in _split_chunks(cleaned, 4000)
         ]
-        return ". ".join(translated_parts)
+        res = " ".join(translated_parts).strip()
+        if res:
+            return res
     except Exception:
-        return ""
+        pass
+
+    return ""
 
 
 def normalize_lang(lang: Optional[str]) -> str:
