@@ -1,0 +1,36 @@
+services:
+  voice-bridge:
+    build: .
+    image: voice-bridge-app:latest
+    container_name: voice-bridge-app
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3100:3100"
+    environment:
+      - WHISPER_MODEL=${WHISPER_MODEL:-small}
+      - WHISPER_COMPUTE_TYPE=${WHISPER_COMPUTE_TYPE:-int8}
+      - WHISPER_CPU_THREADS=${WHISPER_CPU_THREADS:-2}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+    volumes:
+      - voice_bridge_models:/root/.cache/huggingface
+    cpus: "2.0"
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3100/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  voice-bridge-tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: voice-bridge-tunnel
+    restart: unless-stopped
+    depends_on:
+      voice-bridge:
+        condition: service_healthy
+    command: tunnel --no-autoupdate --edge-ip-version 4 --url http://voice-bridge:3100
+
+volumes:
+  voice_bridge_models:

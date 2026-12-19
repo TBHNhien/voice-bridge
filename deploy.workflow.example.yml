@@ -1,0 +1,33 @@
+name: Deploy Voice Bridge to Solare VPS
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy isolated stack to /opt/voice-bridge via SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          port: ${{ secrets.VPS_PORT }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            set -e
+            if [ ! -d /opt/voice-bridge/.git ]; then
+              rm -rf /opt/voice-bridge
+              git clone https://github.com/TBHNhien/voice-bridge.git /opt/voice-bridge
+            else
+              cd /opt/voice-bridge
+              git pull --ff-only
+            fi
+            cd /opt/voice-bridge
+            docker compose up -d --build
+            sleep 5
+            docker ps --filter "name=voice-bridge"
+            echo "=== HTTPS TUNNEL URL ==="
+            docker logs voice-bridge-tunnel 2>&1 | grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -n 1 || true

@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Voice Bridge — Chuyển Giọng Nói Sang Văn Bản (Việt / Anh)</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #121a30;
+      --panel-2: #182341;
+      --border: rgba(148, 163, 184, 0.18);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-2: #818cf8;
+      --danger: #f43f5e;
+      --success: #22c55e;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: radial-gradient(circle at top right, #1e293b 0%, var(--bg) 55%);
+      color: var(--text);
+      min-height: 100vh;
+      line-height: 1.5;
+      padding: 20px 14px 48px;
+    }
+    .container { max-width: 980px; margin: 0 auto; }
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 12px; margin-bottom: 20px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .logo {
+      width: 44px; height: 44px; border-radius: 12px;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      display: grid; place-items: center; font-size: 22px;
+      box-shadow: 0 8px 24px rgba(56, 189, 248, 0.25);
+    }
+    h1 { font-size: 1.35rem; font-weight: 700; }
+    .subtitle { color: var(--muted); font-size: 0.88rem; }
+    .status-pill {
+      display: inline-flex; align-items: center; gap: 8px;
+      background: var(--panel); border: 1px solid var(--border);
+      padding: 6px 12px; border-radius: 999px; font-size: 0.82rem; color: var(--muted);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); }
+
+    .card {
+      background: rgba(18, 26, 48, 0.9);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px;
+      margin-bottom: 16px;
+      backdrop-filter: blur(8px);
+    }
+    .controls-grid {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px;
+    }
+    @media (max-width: 720px) { .controls-grid, .output-grid { grid-template-columns: 1fr !important; } }
+
+    label.field-label {
+      display: block; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em;
+      color: var(--muted); margin-bottom: 6px; font-weight: 600;
+    }
+    .segmented {
+      display: flex; gap: 6px; background: var(--bg); padding: 4px; border-radius: 12px;
+      border: 1px solid var(--border);
+    }
+    .segmented button {
+      flex: 1; background: transparent; border: none; color: var(--muted);
+      padding: 8px 10px; border-radius: 9px; font-size: 0.84rem; font-weight: 600;
+      cursor: pointer; transition: all 0.15s;
+    }
+    .segmented button.active {
+      background: linear-gradient(135deg, rgba(56,189,248,0.22), rgba(129,140,248,0.25));
+      color: var(--text); box-shadow: inset 0 0 0 1px rgba(56,189,248,0.45);
+    }
+
+    .api-key-box {
+      display: none; margin-top: 12px; padding: 12px; border-radius: 12px;
+      background: rgba(11, 16, 32, 0.7); border: 1px solid var(--border);
+    }
+    .api-key-box.show { display: block; }
+    .api-key-row { display: flex; gap: 8px; margin-top: 6px; }
+    .api-key-row input {
+      flex: 1; background: var(--panel); border: 1px solid var(--border); color: var(--text);
+      padding: 9px 12px; border-radius: 9px; font-size: 0.88rem; outline: none;
+    }
+    .api-key-row input:focus { border-color: var(--accent); }
+    .hint { font-size: 0.78rem; color: var(--muted); margin-top: 6px; }
+    .hint a { color: var(--accent); text-decoration: none; }
+
+    .recorder-area {
+      display: grid; grid-template-columns: 1.2fr 1fr; gap: 14px; align-items: stretch;
+    }
+    @media (max-width: 720px) { .recorder-area { grid-template-columns: 1fr; } }
+
+    .mic-panel, .upload-panel {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 14px;
+      padding: 18px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      text-align: center; gap: 10px;
+    }
+    .upload-panel {
+      border-style: dashed; cursor: pointer; transition: border-color 0.2s, background 0.2s;
+    }
+    .upload-panel:hover, .upload-panel.dragover {
+      border-color: var(--accent); background: rgba(56, 189, 248, 0.06);
+    }
+    .mic-btn {
+      width: 78px; height: 78px; border-radius: 50%; border: none; cursor: pointer;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      color: white; font-size: 30px; display: grid; place-items: center;
+      box-shadow: 0 10px 28px rgba(56, 189, 248, 0.35);
+      transition: transform 0.15s, background 0.2s;
+    }
+    .mic-btn:hover { transform: scale(1.05); }
+    .mic-btn.recording {
+      background: linear-gradient(135deg, var(--danger), #fb7185);
+      animation: pulse 1.3s infinite;
+      box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.6);
+    }
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.55); }
+      70% { box-shadow: 0 0 0 18px rgba(244, 63, 94, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(244, 63, 94, 0); }
+    }
+    .timer { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 1.05rem; }
+    .live-draft {
+      width: 100%; font-size: 0.83rem; color: #cbd5e1; background: rgba(24, 35, 65, 0.7);
+      border-radius: 8px; padding: 8px 10px; min-height: 36px; display: none; text-align: left;
+    }
+    .live-draft.show { display: block; }
+
+    .banner {
+      display: none; padding: 11px 14px; border-radius: 10px; font-size: 0.88rem; margin-bottom: 14px;
+    }
+    .banner.show { display: flex; align-items: center; gap: 10px; }
+    .banner.info { background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); color: #bae6fd; }
+    .banner.error { background: rgba(244, 63, 94, 0.14); border: 1px solid rgba(244, 63, 94, 0.4); color: #fecdd3; }
+
+    .spinner {
+      width: 16px; height: 16px; border: 2px solid rgba(255,255,255,0.25);
+      border-top-color: var(--accent); border-radius: 50%; animation: spin 0.7s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .meta-bar {
+      display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; font-size: 0.8rem; color: var(--muted);
+    }
+    .badge {
+      background: var(--panel-2); border: 1px solid var(--border); padding: 4px 10px; border-radius: 999px;
+    }
+    .output-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .lang-box {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 14px;
+      padding: 14px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .lang-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .lang-title { font-weight: 700; font-size: 0.95rem; display: flex; align-items: center; gap: 8px; }
+    .btn-sm {
+      background: var(--panel-2); border: 1px solid var(--border); color: var(--text);
+      padding: 5px 10px; border-radius: 8px; font-size: 0.78rem; cursor: pointer;
+    }
+    .btn-sm:hover { border-color: var(--accent); }
+    textarea.result-text {
+      width: 100%; min-height: 160px; resize: vertical;
+      background: transparent; border: none; color: var(--text);
+      font-family: inherit; font-size: 0.98rem; line-height: 1.6; outline: none;
+    }
+
+    .history-list { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+    .history-item {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 12px;
+      padding: 12px; font-size: 0.86rem;
+    }
+    .history-meta {
+      display: flex; justify-content: space-between; color: var(--muted);
+      font-size: 0.76rem; margin-bottom: 6px;
+    }
+    .history-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    @media (max-width: 720px) { .history-pair { grid-template-columns: 1fr; } }
+    .history-col { background: rgba(18,26,48,0.7); padding: 8px 10px; border-radius: 8px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <div class="logo">🎙️</div>
+        <div>
+          <h1>Voice Bridge — Giọng nói → Văn bản (Việt &amp; Anh)</h1>
+          <div class="subtitle">Nói Tiếng Việt hoặc Tiếng Anh → Tự động xuất đồng thời cả 2 ngôn ngữ</div>
+        </div>
+      </div>
+      <div class="status-pill"><span class="dot"></span><span id="healthText">Đang kiểm tra máy chủ...</span></div>
+    </header>
+
+    <div class="card">
+      <div class="controls-grid">
+        <div>
+          <label class="field-label">Chế độ xử lý</label>
+          <div class="segmented" id="modeGroup">
+            <button type="button" data-mode="local" class="active">Nội bộ VPS (Miễn phí)</button>
+            <button type="button" data-mode="groq">Groq API (&lt;1s)</button>
+            <button type="button" data-mode="gemini">Gemini API</button>
+          </div>
+        </div>
+        <div>
+          <label class="field-label">Ngôn ngữ bạn nói</label>
+          <div class="segmented" id="langGroup">
+            <button type="button" data-lang="auto" class="active">Tự động</button>
+            <button type="button" data-lang="vi">Tiếng Việt</button>
+            <button type="button" data-lang="en">English</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="api-key-box" id="apiKeyBox">
+        <label class="field-label" id="apiKeyLabel">API Key (lưu ngay trên trình duyệt của bạn)</label>
+        <div class="api-key-row">
+          <input type="password" id="apiKeyInput" placeholder="Dán API Key vào đây..." autocomplete="off" />
+          <button type="button" class="btn-sm" id="saveKeyBtn">Lưu Key</button>
+        </div>
+        <div class="hint" id="apiKeyHint"></div>
+      </div>
+
+      <div class="recorder-area" style="margin-top: 14px;">
+        <div class="mic-panel">
+          <button type="button" class="mic-btn" id="micBtn" title="Bấm để ghi âm">🎙️</button>
+          <div class="timer" id="timer">00:00</div>
+          <div class="subtitle" id="micStatus">Bấm nút Micro để bắt đầu nói, bấm lần nữa để chuyển thành văn bản</div>
+          <div class="live-draft" id="liveDraft"></div>
+        </div>
+
+        <div class="upload-panel" id="dropZone">
+          <div style="font-size: 32px;">📁</div>
+          <div style="font-weight: 600;">Kéo thả hoặc bấm để tải file âm thanh / video</div>
+          <div class="subtitle">Hỗ trợ MP3, WAV, M4A, WebM, OGG, MP4 (tối đa 25 MB)</div>
+          <input type="file" id="fileInput" accept="audio/*,video/*" hidden />
+        </div>
+      </div>
+    </div>
+
+    <div class="banner info" id="loadingBanner">
+      <div class="spinner"></div>
+      <span id="loadingText">Đang chuyển giọng nói sang văn bản song ngữ Việt &amp; Anh...</span>
+    </div>
+    <div class="banner error" id="errorBanner"></div>
+
+    <div class="card">
+      <div class="meta-bar" id="metaBar" style="display:none;">
+        <span class="badge" id="metaLang"></span>
+        <span class="badge" id="metaEngine"></span>
+        <span class="badge" id="metaTime"></span>
+      </div>
+      <div class="output-grid">
+        <div class="lang-box">
+          <div class="lang-head">
+            <div class="lang-title">🇻🇳 Tiếng Việt</div>
+            <div style="display:flex; gap:6px;">
+              <button type="button" class="btn-sm" onclick="speakText('viOutput', 'vi-VN')">🔊 Nghe</button>
+              <button type="button" class="btn-sm" onclick="copyText('viOutput', this)">📋 Copy</button>
+            </div>
+          </div>
+          <textarea class="result-text" id="viOutput" placeholder="Văn bản Tiếng Việt sẽ hiển thị ở đây..."></textarea>
+        </div>
+
+        <div class="lang-box">
+          <div class="lang-head">
+            <div class="lang-title">🇬🇧 English</div>
+            <div style="display:flex; gap:6px;">
+              <button type="button" class="btn-sm" onclick="speakText('enOutput', 'en-US')">🔊 Listen</button>
+              <button type="button" class="btn-sm" onclick="copyText('enOutput', this)">📋 Copy</button>
+            </div>
+          </div>
+          <textarea class="result-text" id="enOutput" placeholder="English text will appear here..."></textarea>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="lang-head">
+        <div class="lang-title">📜 Lịch sử gần đây</div>
+        <button type="button" class="btn-sm" id="clearHistoryBtn">Xóa lịch sử</button>
+      </div>
+      <div class="history-list" id="historyList">
+        <div class="subtitle">Chưa có bản ghi nào.</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentMode = localStorage.getItem('vb_mode') || 'local';
+    let currentLang = localStorage.getItem('vb_lang') || 'auto';
+    let mediaRecorder = null;
+    let audioChunks = [];
+    let isRecording = false;
+    let timerInterval = null;
+    let recordSeconds = 0;
+    let speechRec = null;
+
+    const micBtn = document.getElementById('micBtn');
+    const micStatus = document.getElementById('micStatus');
+    const timerEl = document.getElementById('timer');
+    const liveDraftEl = document.getElementById('liveDraft');
+    const apiKeyBox = document.getElementById('apiKeyBox');
+    const apiKeyLabel = document.getElementById('apiKeyLabel');
+    const apiKeyInput = document.getElementById('apiKeyInput');
+    const apiKeyHint = document.getElementById('apiKeyHint');
+    const loadingBanner = document.getElementById('loadingBanner');
+    const loadingText = document.getElementById('loadingText');
+    const errorBanner = document.getElementById('errorBanner');
+    const viOutput = document.getElementById('viOutput');
+    const enOutput = document.getElementById('enOutput');
+
+    function updateModeUI() {
+      document.querySelectorAll('#modeGroup button').forEach(b => {
+        b.classList.toggle('active', b.dataset.mode === currentMode);
+      });
+      if (currentMode === 'local') {
+        apiKeyBox.classList.remove('show');
+      } else {
+        apiKeyBox.classList.add('show');
+        const stored = localStorage.getItem('vb_key_' + currentMode) || '';
+        apiKeyInput.value = stored;
+        if (currentMode === 'groq') {
+          apiKeyLabel.textContent = 'Groq API Key (tùy chọn — miễn phí, tốc độ <1 giây)';
+          apiKeyHint.innerHTML = 'Lấy key miễn phí tại <a href="https://console.groq.com/keys" target="_blank">console.groq.com/keys</a>. Key chỉ lưu trong trình duyệt của bạn.';
+        } else {
+          apiKeyLabel.textContent = 'Google Gemini API Key (xử lý song ngữ chuẩn xác)';
+          apiKeyHint.innerHTML = 'Lấy key miễn phí tại <a href="https://aistudio.google.com/apikey" target="_blank">aistudio.google.com/apikey</a>. Key chỉ lưu trong trình duyệt của bạn.';
+        }
+      }
+    }
+
+    function updateLangUI() {
+      document.querySelectorAll('#langGroup button').forEach(b => {
+        b.classList.toggle('active', b.dataset.lang === currentLang);
+      });
+    }
+
+    document.querySelectorAll('#modeGroup button').forEach(b => {
+      b.addEventListener('click', () => {
+        currentMode = b.dataset.mode;
+        localStorage.setItem('vb_mode', currentMode);
+        updateModeUI();
+      });
+    });
+
+    document.querySelectorAll('#langGroup button').forEach(b => {
+      b.addEventListener('click', () => {
+        currentLang = b.dataset.lang;
+        localStorage.setItem('vb_lang', currentLang);
+        updateLangUI();
+      });
+    });
+
+    document.getElementById('saveKeyBtn').addEventListener('click', () => {
+      localStorage.setItem('vb_key_' + currentMode, apiKeyInput.value.trim());
+      const btn = document.getElementById('saveKeyBtn');
+      btn.textContent = 'Đã lưu ✓';
+      setTimeout(() => btn.textContent = 'Lưu Key', 1400);
+    });
+
+    function showError(msg) {
+      errorBanner.textContent = '⚠️ ' + msg;
+      errorBanner.classList.add('show');
+    }
+    function hideError() { errorBanner.classList.remove('show'); }
+
+    function setLoading(show, text) {
+      if (text) loadingText.textContent = text;
+      loadingBanner.classList.toggle('show', show);
+    }
+
+    async function sendAudio(blob, filename) {
+      hideError();
+      setLoading(
+        true,
+        currentMode === 'local'
+          ? 'Đang xử lý bằng Whisper nội bộ trên VPS (lần đầu tải model mất ~20-40s, các lần sau nhanh hơn)...'
+          : 'Đang gửi âm thanh xử lý song ngữ Việt & Anh...'
+      );
+      try {
+        const fd = new FormData();
+        fd.append('file', blob, filename);
+        fd.append('mode', currentMode);
+        fd.append('source_lang', currentLang);
+
+        const headers = {};
+        if (currentMode !== 'local') {
+          const k = (apiKeyInput.value.trim() || localStorage.getItem('vb_key_' + currentMode) || '');
+          if (k) headers['X-Api-Key'] = k;
+        }
+
+        const resp = await fetch('/api/transcribe', { method: 'POST', body: fd, headers });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || ('HTTP ' + resp.status));
+
+        viOutput.value = data.vi || '';
+        enOutput.value = data.en || '';
+
+        const langLabel = data.detected_language === 'vi' ? 'Nhận diện: Tiếng Việt'
+          : data.detected_language === 'en' ? 'Nhận diện: English'
+          : 'Ngôn ngữ: ' + (data.detected_language || 'auto');
+
+        document.getElementById('metaBar').style.display = 'flex';
+        document.getElementById('metaLang').textContent = langLabel;
+        document.getElementById('metaEngine').textContent = data.engine || currentMode;
+        document.getElementById('metaTime').textContent = `Thời gian xử lý: ${data.elapsed_sec}s`;
+
+        if (data.vi || data.en) {
+          saveHistory({
+            time: new Date().toLocaleTimeString('vi-VN'),
+            lang: langLabel,
+            engine: data.engine,
+            vi: data.vi || '',
+            en: data.en || ''
+          });
+        } else {
+          showError('Không nghe thấy giọng nói rõ ràng trong đoạn ghi âm này.');
+        }
+      } catch (err) {
+        showError(err.message || String(err));
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    function startLivePreview() {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) return;
+      try {
+        speechRec = new SR();
+        speechRec.continuous = true;
+        speechRec.interimResults = true;
+        speechRec.lang = currentLang === 'en' ? 'en-US' : 'vi-VN';
+        liveDraftEl.textContent = 'Đang nghe...';
+        liveDraftEl.classList.add('show');
+        speechRec.onresult = (e) => {
+          let txt = '';
+          for (let i = 0; i < e.results.length; i++) txt += e.results[i][0].transcript + ' ';
+          liveDraftEl.textContent = 'Bản nháp trực tiếp: ' + txt.trim();
+        };
+        speechRec.onerror = () => {};
+        speechRec.start();
+      } catch (_) {}
+    }
+
+    function stopLivePreview() {
+      if (speechRec) {
+        try { speechRec.stop(); } catch (_) {}
+        speechRec = null;
+      }
+      liveDraftEl.classList.remove('show');
+    }
+
+    micBtn.addEventListener('click', async () => {
+      hideError();
+      if (!isRecording) {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          showError('Trình duyệt yêu cầu truy cập qua HTTPS (hoặc localhost) để bật Micro.');
+          return;
+        }
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+            ? 'audio/webm;codecs=opus' : 'audio/webm';
+          mediaRecorder = new MediaRecorder(stream, { mimeType });
+          audioChunks = [];
+          mediaRecorder.ondataavailable = e => { if (e.data.size > 0) audioChunks.push(e.data); };
+          mediaRecorder.onstop = () => {
+            stream.getTracks().forEach(t => t.stop());
+            const blob = new Blob(audioChunks, { type: mimeType });
+            sendAudio(blob, 'recording.webm');
+          };
+          mediaRecorder.start();
+          isRecording = true;
+          recordSeconds = 0;
+          timerEl.textContent = '00:00';
+          timerInterval = setInterval(() => {
+            recordSeconds++;
+            const m = String(Math.floor(recordSeconds / 60)).padStart(2, '0');
+            const s = String(recordSeconds % 60).padStart(2, '0');
+            timerEl.textContent = `${m}:${s}`;
+          }, 1000);
+          micBtn.classList.add('recording');
+          micBtn.textContent = '⏹️';
+          micStatus.textContent = 'Đang ghi âm... Bấm lại nút đỏ để dừng và chuyển văn bản';
+          startLivePreview();
+        } catch (err) {
+          showError('Không truy cập được Micro: ' + err.message);
+        }
+      } else {
+        isRecording = false;
+        clearInterval(timerInterval);
+        micBtn.classList.remove('recording');
+        micBtn.textContent = '🎙️';
+        micStatus.textContent = 'Bấm nút Micro để bắt đầu nói, bấm lần nữa để chuyển thành văn bản';
+        stopLivePreview();
+        if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop();
+      }
+    });
+
+    const dropZone = document.getElementById('dropZone');
+    const fileInput = document.getElementById('fileInput');
+    dropZone.addEventListener('click', () => fileInput.click());
+    dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('dragover'); });
+    dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+    dropZone.addEventListener('drop', e => {
+      e.preventDefault();
+      dropZone.classList.remove('dragover');
+      if (e.dataTransfer.files.length) sendAudio(e.dataTransfer.files[0], e.dataTransfer.files[0].name);
+    });
+    fileInput.addEventListener('change', () => {
+      if (fileInput.files.length) {
+        sendAudio(fileInput.files[0], fileInput.files[0].name);
+        fileInput.value = '';
+      }
+    });
+
+    function copyText(id, btn) {
+      const val = document.getElementById(id).value;
+      if (!val) return;
+      navigator.clipboard.writeText(val);
+      const old = btn.textContent;
+      btn.textContent = 'Đã copy ✓';
+      setTimeout(() => btn.textContent = old, 1200);
+    }
+
+    function speakText(id, lang) {
+      const val = document.getElementById(id).value.trim();
+      if (!val || !('speechSynthesis' in window)) return;
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(val);
+      u.lang = lang;
+      window.speechSynthesis.speak(u);
+    }
+
+    function saveHistory(item) {
+      const arr = JSON.parse(localStorage.getItem('vb_history') || '[]');
+      arr.unshift(item);
+      localStorage.setItem('vb_history', JSON.stringify(arr.slice(0, 15)));
+      renderHistory();
+    }
+
+    function renderHistory() {
+      const list = document.getElementById('historyList');
+      const arr = JSON.parse(localStorage.getItem('vb_history') || '[]');
+      if (!arr.length) {
+        list.innerHTML = '<div class="subtitle">Chưa có bản ghi nào.</div>';
+        return;
+      }
+      list.innerHTML = arr.map(h => `
+        <div class="history-item">
+          <div class="history-meta"><span>${h.time} · ${h.lang}</span><span>${h.engine || ''}</span></div>
+          <div class="history-pair">
+            <div class="history-col"><strong>🇻🇳 VI:</strong> ${escapeHtml(h.vi)}</div>
+            <div class="history-col"><strong>🇬🇧 EN:</strong> ${escapeHtml(h.en)}</div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function escapeHtml(s) {
+      return (s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    document.getElementById('clearHistoryBtn').addEventListener('click', () => {
+      localStorage.removeItem('vb_history');
+      renderHistory();
+    });
+
+    async function checkHealth() {
+      try {
+        const r = await fetch('/api/health');
+        const d = await r.json();
+        document.getElementById('healthText').textContent = `Sẵn sàng · Whisper ${d.local_model}`;
+      } catch {
+        document.getElementById('healthText').textContent = 'Không kết nối được API';
+      }
+    }
+
+    updateModeUI();
+    updateLangUI();
+    renderHistory();
+    checkHealth();
+  </script>
+</body>
+</html>
