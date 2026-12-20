@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Voice Bridge — Chuyển Giọng Nói Sang Văn Bản (Việt / Anh)</title>
+  <title>Voice Bridge v2 — Ghi Âm Cuộc Họp Dài (Việt / Anh)</title>
   <style>
     :root {
       --bg: #0b1020;
@@ -16,6 +16,7 @@
       --accent-2: #818cf8;
       --danger: #f43f5e;
       --success: #22c55e;
+      --warn: #f59e0b;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -24,12 +25,12 @@
       color: var(--text);
       min-height: 100vh;
       line-height: 1.5;
-      padding: 20px 14px 48px;
+      padding: 18px 14px 48px;
     }
-    .container { max-width: 980px; margin: 0 auto; }
+    .container { max-width: 1020px; margin: 0 auto; }
     header {
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-      gap: 12px; margin-bottom: 20px;
+      gap: 12px; margin-bottom: 16px;
     }
     .brand { display: flex; align-items: center; gap: 12px; }
     .logo {
@@ -38,40 +39,43 @@
       display: grid; place-items: center; font-size: 22px;
       box-shadow: 0 8px 24px rgba(56, 189, 248, 0.25);
     }
-    h1 { font-size: 1.35rem; font-weight: 700; }
-    .subtitle { color: var(--muted); font-size: 0.88rem; }
+    h1 { font-size: 1.3rem; font-weight: 700; }
+    .subtitle { color: var(--muted); font-size: 0.85rem; }
+    .header-right { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     .status-pill {
       display: inline-flex; align-items: center; gap: 8px;
       background: var(--panel); border: 1px solid var(--border);
-      padding: 6px 12px; border-radius: 999px; font-size: 0.82rem; color: var(--muted);
+      padding: 6px 12px; border-radius: 999px; font-size: 0.8rem; color: var(--muted);
     }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); }
 
     .card {
-      background: rgba(18, 26, 48, 0.9);
+      background: rgba(18, 26, 48, 0.92);
       border: 1px solid var(--border);
       border-radius: 16px;
-      padding: 18px;
-      margin-bottom: 16px;
+      padding: 16px;
+      margin-bottom: 14px;
       backdrop-filter: blur(8px);
     }
     .controls-grid {
-      display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px;
+      display: grid; grid-template-columns: 1.2fr 1fr 0.9fr; gap: 12px;
     }
-    @media (max-width: 720px) { .controls-grid, .output-grid { grid-template-columns: 1fr !important; } }
+    @media (max-width: 820px) {
+      .controls-grid, .output-grid, .recorder-area, .history-pair { grid-template-columns: 1fr !important; }
+    }
 
     label.field-label {
-      display: block; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em;
+      display: block; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em;
       color: var(--muted); margin-bottom: 6px; font-weight: 600;
     }
     .segmented {
-      display: flex; gap: 6px; background: var(--bg); padding: 4px; border-radius: 12px;
+      display: flex; gap: 4px; background: var(--bg); padding: 4px; border-radius: 11px;
       border: 1px solid var(--border);
     }
     .segmented button {
       flex: 1; background: transparent; border: none; color: var(--muted);
-      padding: 8px 10px; border-radius: 9px; font-size: 0.84rem; font-weight: 600;
-      cursor: pointer; transition: all 0.15s;
+      padding: 7px 8px; border-radius: 8px; font-size: 0.8rem; font-weight: 600;
+      cursor: pointer; transition: all 0.15s; white-space: nowrap;
     }
     .segmented button.active {
       background: linear-gradient(135deg, rgba(56,189,248,0.22), rgba(129,140,248,0.25));
@@ -80,27 +84,25 @@
 
     .api-key-box {
       display: none; margin-top: 12px; padding: 12px; border-radius: 12px;
-      background: rgba(11, 16, 32, 0.7); border: 1px solid var(--border);
+      background: rgba(11, 16, 32, 0.72); border: 1px solid var(--border);
     }
     .api-key-box.show { display: block; }
     .api-key-row { display: flex; gap: 8px; margin-top: 6px; }
     .api-key-row input {
       flex: 1; background: var(--panel); border: 1px solid var(--border); color: var(--text);
-      padding: 9px 12px; border-radius: 9px; font-size: 0.88rem; outline: none;
+      padding: 8px 12px; border-radius: 9px; font-size: 0.86rem; outline: none;
     }
     .api-key-row input:focus { border-color: var(--accent); }
     .hint { font-size: 0.78rem; color: var(--muted); margin-top: 6px; }
     .hint a { color: var(--accent); text-decoration: none; }
 
     .recorder-area {
-      display: grid; grid-template-columns: 1.2fr 1fr; gap: 14px; align-items: stretch;
+      display: grid; grid-template-columns: 1.25fr 1fr; gap: 14px; margin-top: 14px;
     }
-    @media (max-width: 720px) { .recorder-area { grid-template-columns: 1fr; } }
-
     .mic-panel, .upload-panel {
       background: var(--bg); border: 1px solid var(--border); border-radius: 14px;
-      padding: 18px; display: flex; flex-direction: column; align-items: center; justify-content: center;
-      text-align: center; gap: 10px;
+      padding: 16px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      text-align: center; gap: 9px;
     }
     .upload-panel {
       border-style: dashed; cursor: pointer; transition: border-color 0.2s, background 0.2s;
@@ -109,46 +111,59 @@
       border-color: var(--accent); background: rgba(56, 189, 248, 0.06);
     }
     .mic-btn {
-      width: 78px; height: 78px; border-radius: 50%; border: none; cursor: pointer;
+      width: 74px; height: 74px; border-radius: 50%; border: none; cursor: pointer;
       background: linear-gradient(135deg, var(--accent), var(--accent-2));
-      color: white; font-size: 30px; display: grid; place-items: center;
-      box-shadow: 0 10px 28px rgba(56, 189, 248, 0.35);
-      transition: transform 0.15s, background 0.2s;
+      color: white; font-size: 28px; display: grid; place-items: center;
+      box-shadow: 0 10px 26px rgba(56, 189, 248, 0.35);
+      transition: transform 0.15s;
     }
     .mic-btn:hover { transform: scale(1.05); }
     .mic-btn.recording {
       background: linear-gradient(135deg, var(--danger), #fb7185);
       animation: pulse 1.3s infinite;
-      box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.6);
     }
     @keyframes pulse {
       0% { box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.55); }
       70% { box-shadow: 0 0 0 18px rgba(244, 63, 94, 0); }
       100% { box-shadow: 0 0 0 0 rgba(244, 63, 94, 0); }
     }
-    .timer { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 1.05rem; }
+    .timer { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 1.08rem; }
     .live-draft {
-      width: 100%; font-size: 0.83rem; color: #cbd5e1; background: rgba(24, 35, 65, 0.7);
-      border-radius: 8px; padding: 8px 10px; min-height: 36px; display: none; text-align: left;
+      width: 100%; font-size: 0.82rem; color: #cbd5e1; background: rgba(24, 35, 65, 0.72);
+      border-radius: 8px; padding: 8px 10px; display: none; text-align: left;
     }
     .live-draft.show { display: block; }
 
     .banner {
-      display: none; padding: 11px 14px; border-radius: 10px; font-size: 0.88rem; margin-bottom: 14px;
+      display: none; padding: 11px 14px; border-radius: 10px; font-size: 0.86rem; margin-bottom: 12px;
     }
-    .banner.show { display: flex; align-items: center; gap: 10px; }
+    .banner.show { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
     .banner.info { background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); color: #bae6fd; }
     .banner.error { background: rgba(244, 63, 94, 0.14); border: 1px solid rgba(244, 63, 94, 0.4); color: #fecdd3; }
+    .banner.warn { background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); color: #fde68a; }
 
+    .progress-wrap { width: 100%; margin-top: 6px; }
+    .progress-track {
+      width: 100%; height: 9px; background: rgba(15, 23, 42, 0.9);
+      border-radius: 999px; overflow: hidden; border: 1px solid var(--border);
+    }
+    .progress-fill {
+      height: 100%; width: 0%;
+      background: linear-gradient(90deg, var(--accent), var(--accent-2));
+      transition: width 0.3s ease;
+    }
     .spinner {
-      width: 16px; height: 16px; border: 2px solid rgba(255,255,255,0.25);
+      width: 15px; height: 15px; border: 2px solid rgba(255,255,255,0.25);
       border-top-color: var(--accent); border-radius: 50%; animation: spin 0.7s linear infinite;
+      flex-shrink: 0;
     }
     @keyframes spin { to { transform: rotate(360deg); } }
 
-    .meta-bar {
-      display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; font-size: 0.8rem; color: var(--muted);
+    .toolbar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 10px; margin-bottom: 12px;
     }
+    .meta-bar { display: flex; flex-wrap: wrap; gap: 6px; font-size: 0.78rem; color: var(--muted); }
     .badge {
       background: var(--panel-2); border: 1px solid var(--border); padding: 4px 10px; border-radius: 999px;
     }
@@ -158,32 +173,37 @@
       padding: 14px; display: flex; flex-direction: column; gap: 10px;
     }
     .lang-head {
-      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
     }
-    .lang-title { font-weight: 700; font-size: 0.95rem; display: flex; align-items: center; gap: 8px; }
+    .lang-title { font-weight: 700; font-size: 0.94rem; display: flex; align-items: center; gap: 7px; }
     .btn-sm {
       background: var(--panel-2); border: 1px solid var(--border); color: var(--text);
-      padding: 5px 10px; border-radius: 8px; font-size: 0.78rem; cursor: pointer;
+      padding: 6px 10px; border-radius: 8px; font-size: 0.78rem; cursor: pointer; font-weight: 600;
     }
     .btn-sm:hover { border-color: var(--accent); }
+    .btn-danger {
+      background: rgba(244, 63, 94, 0.14); border: 1px solid rgba(244, 63, 94, 0.4); color: #fecdd3;
+    }
+    .btn-danger:hover { border-color: var(--danger); background: rgba(244, 63, 94, 0.25); }
     textarea.result-text {
-      width: 100%; min-height: 160px; resize: vertical;
+      width: 100%; min-height: 240px; resize: vertical;
       background: transparent; border: none; color: var(--text);
-      font-family: inherit; font-size: 0.98rem; line-height: 1.6; outline: none;
+      font-family: inherit; font-size: 0.94rem; line-height: 1.6; outline: none;
     }
 
-    .history-list { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
-    .history-item {
+    .job-list, .history-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+    .job-row {
       background: var(--bg); border: 1px solid var(--border); border-radius: 12px;
-      padding: 12px; font-size: 0.86rem;
+      padding: 10px 12px; display: flex; align-items: center; justify-content: space-between;
+      gap: 10px; flex-wrap: wrap; font-size: 0.83rem;
     }
-    .history-meta {
-      display: flex; justify-content: space-between; color: var(--muted);
-      font-size: 0.76rem; margin-bottom: 6px;
+    .job-info { display: flex; flex-direction: column; gap: 3px; }
+    .job-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .storage-bar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+      background: rgba(11, 16, 32, 0.75); border: 1px solid var(--border);
+      border-radius: 12px; padding: 10px 14px; margin-bottom: 14px; font-size: 0.82rem;
     }
-    .history-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-    @media (max-width: 720px) { .history-pair { grid-template-columns: 1fr; } }
-    .history-col { background: rgba(18,26,48,0.7); padding: 8px 10px; border-radius: 8px; }
   </style>
 </head>
 <body>
@@ -192,12 +212,25 @@
       <div class="brand">
         <div class="logo">🎙️</div>
         <div>
-          <h1>Voice Bridge — Giọng nói → Văn bản (Việt &amp; Anh)</h1>
-          <div class="subtitle">Nói Tiếng Việt hoặc Tiếng Anh → Tự động xuất đồng thời cả 2 ngôn ngữ</div>
+          <h1>Voice Bridge v2 — Ghi Âm Cuộc Họp Dài (Việt &amp; Anh)</h1>
+          <div class="subtitle">Tự động cắt từng đoạn nhỏ (1–3 phút) • Hỗ trợ họp 2+ tiếng • Tự động xóa file tạm</div>
         </div>
       </div>
-      <div class="status-pill"><span class="dot"></span><span id="healthText">Đang kiểm tra máy chủ...</span></div>
+      <div class="header-right">
+        <div class="status-pill"><span class="dot"></span><span id="healthText">Đang kiểm tra...</span></div>
+      </div>
     </header>
+
+    <div class="storage-bar">
+      <div>
+        💾 <strong>Bộ nhớ tạm VPS:</strong> <span id="storageText">0 MB / 1024 MB</span>
+        <span class="subtitle" style="margin-left:8px;">(Tự xóa file audio ngay sau khi dịch xong từng đoạn &amp; dọn sạch job quá 24h)</span>
+      </div>
+      <div style="display:flex; gap:8px;">
+        <button type="button" class="btn-sm" id="refreshJobsBtn">🔄 Làm mới</button>
+        <button type="button" class="btn-sm btn-danger" id="cleanupVpsBtn">🧹 Dọn sạch bộ nhớ tạm VPS</button>
+      </div>
+    </div>
 
     <div class="card">
       <div class="controls-grid">
@@ -210,17 +243,25 @@
           </div>
         </div>
         <div>
-          <label class="field-label">Ngôn ngữ bạn nói</label>
+          <label class="field-label">Ngôn ngữ cuộc họp</label>
           <div class="segmented" id="langGroup">
             <button type="button" data-lang="auto" class="active">Tự động</button>
             <button type="button" data-lang="vi">Tiếng Việt</button>
             <button type="button" data-lang="en">English</button>
           </div>
         </div>
+        <div>
+          <label class="field-label">Cắt mỗi đoạn</label>
+          <div class="segmented" id="chunkGroup">
+            <button type="button" data-sec="60">1 phút</button>
+            <button type="button" data-sec="120" class="active">2 phút</button>
+            <button type="button" data-sec="180">3 phút</button>
+          </div>
+        </div>
       </div>
 
       <div class="api-key-box" id="apiKeyBox">
-        <label class="field-label" id="apiKeyLabel">API Key (lưu ngay trên trình duyệt của bạn)</label>
+        <label class="field-label" id="apiKeyLabel">API Key (lưu ngay trên trình duyệt)</label>
         <div class="api-key-row">
           <input type="password" id="apiKeyInput" placeholder="Dán API Key vào đây..." autocomplete="off" />
           <button type="button" class="btn-sm" id="saveKeyBtn">Lưu Key</button>
@@ -228,35 +269,56 @@
         <div class="hint" id="apiKeyHint"></div>
       </div>
 
-      <div class="recorder-area" style="margin-top: 14px;">
+      <div class="recorder-area">
         <div class="mic-panel">
-          <button type="button" class="mic-btn" id="micBtn" title="Bấm để ghi âm">🎙️</button>
-          <div class="timer" id="timer">00:00</div>
-          <div class="subtitle" id="micStatus">Bấm nút Micro để bắt đầu nói, bấm lần nữa để chuyển thành văn bản</div>
+          <button type="button" class="mic-btn" id="micBtn" title="Bấm để bắt đầu ghi âm cuộc họp">🎙️</button>
+          <div class="timer" id="timer">00:00:00</div>
+          <div class="subtitle" id="micStatus">
+            <strong>Chế độ Họp dài cuốn chiếu:</strong> Tự động cắt gửi từng đoạn theo thời gian đã chọn → hiện chữ liên tục, không sợ rớt mạng hay quá tải!
+          </div>
+          <div class="subtitle" id="queueStatus" style="color: var(--accent);"></div>
           <div class="live-draft" id="liveDraft"></div>
         </div>
 
         <div class="upload-panel" id="dropZone">
           <div style="font-size: 32px;">📁</div>
-          <div style="font-weight: 600;">Kéo thả hoặc bấm để tải file âm thanh / video</div>
-          <div class="subtitle">Hỗ trợ MP3, WAV, M4A, WebM, OGG, MP4 (tối đa 25 MB)</div>
+          <div style="font-weight: 600;">Tải file cuộc họp dài (tới 350 MB / 2–3 tiếng)</div>
+          <div class="subtitle">Hỗ trợ MP3, M4A, WAV, WebM, OGG, MP4.<br/>Tự động cắt từng đoạn chạy nền, có thanh tiến độ % &amp; xóa file ngay sau khi xử lý.</div>
           <input type="file" id="fileInput" accept="audio/*,video/*" hidden />
         </div>
       </div>
     </div>
 
-    <div class="banner info" id="loadingBanner">
-      <div class="spinner"></div>
-      <span id="loadingText">Đang chuyển giọng nói sang văn bản song ngữ Việt &amp; Anh...</span>
+    <div class="banner warn" id="meetingTipBanner">
+      <span>💡 <strong>Mẹo họp 2 tiếng:</strong> Chế độ <em>Nội bộ VPS</em> chạy miễn phí nhưng họp 2 tiếng sẽ tốn ~30–45 phút xử lý dần. Nếu muốn xong cả 2 tiếng trong <strong>~2 phút</strong> và dịch mượt nhất, bạn nên dán <strong>Groq API Key miễn phí</strong> ở mục Groq API.</span>
+      <button type="button" class="btn-sm" onclick="this.parentElement.classList.remove('show')">Đã hiểu</button>
     </div>
+
+    <div class="banner info" id="progressBanner">
+      <div style="display:flex; align-items:center; gap:10px; flex:1;">
+        <div class="spinner"></div>
+        <span id="progressText">Đang xử lý...</span>
+      </div>
+      <div id="progressActions" style="display:flex; gap:6px;"></div>
+      <div class="progress-wrap">
+        <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+      </div>
+    </div>
+
     <div class="banner error" id="errorBanner"></div>
 
     <div class="card">
-      <div class="meta-bar" id="metaBar" style="display:none;">
-        <span class="badge" id="metaLang"></span>
-        <span class="badge" id="metaEngine"></span>
-        <span class="badge" id="metaTime"></span>
+      <div class="toolbar">
+        <div class="meta-bar" id="metaBar">
+          <span class="badge" id="metaSegments">0 đoạn đã xử lý</span>
+          <span class="badge" id="metaEngine" style="display:none;"></span>
+        </div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button type="button" class="btn-sm" id="exportLocalBtn">💾 Tải biên bản (.md)</button>
+          <button type="button" class="btn-sm btn-danger" id="clearSessionBtn">🗑️ Xóa phiên hiện tại</button>
+        </div>
       </div>
+
       <div class="output-grid">
         <div class="lang-box">
           <div class="lang-head">
@@ -266,7 +328,7 @@
               <button type="button" class="btn-sm" onclick="copyText('viOutput', this)">📋 Copy</button>
             </div>
           </div>
-          <textarea class="result-text" id="viOutput" placeholder="Văn bản Tiếng Việt sẽ hiển thị ở đây..."></textarea>
+          <textarea class="result-text" id="viOutput" placeholder="Nội dung Tiếng Việt theo từng mốc thời gian [00:00 - 02:00] sẽ nối tiếp tại đây..."></textarea>
         </div>
 
         <div class="lang-box">
@@ -277,18 +339,18 @@
               <button type="button" class="btn-sm" onclick="copyText('enOutput', this)">📋 Copy</button>
             </div>
           </div>
-          <textarea class="result-text" id="enOutput" placeholder="English text will appear here..."></textarea>
+          <textarea class="result-text" id="enOutput" placeholder="Timestamped English transcript will stream here segment by segment..."></textarea>
         </div>
       </div>
     </div>
 
     <div class="card">
       <div class="lang-head">
-        <div class="lang-title">📜 Lịch sử gần đây</div>
-        <button type="button" class="btn-sm" id="clearHistoryBtn">Xóa lịch sử</button>
+        <div class="lang-title">⚙️ Danh sách File Cuộc Họp trên VPS (Quản lý &amp; Xóa)</div>
+        <span class="subtitle">File audio gốc đã tự xóa ngay sau khi tách đoạn — chỉ giữ kết quả text tạm trong 24h</span>
       </div>
-      <div class="history-list" id="historyList">
-        <div class="subtitle">Chưa có bản ghi nào.</div>
+      <div class="job-list" id="jobList">
+        <div class="subtitle">Chưa có job file nào trên VPS.</div>
       </div>
     </div>
   </div>
@@ -296,74 +358,109 @@
   <script>
     let currentMode = localStorage.getItem('vb_mode') || 'local';
     let currentLang = localStorage.getItem('vb_lang') || 'auto';
-    let mediaRecorder = null;
-    let audioChunks = [];
+    let chunkSeconds = parseInt(localStorage.getItem('vb_chunk_sec') || '120', 10);
+
+    // Live rolling recording state
     let isRecording = false;
-    let timerInterval = null;
-    let recordSeconds = 0;
+    let activeStream = null;
+    let activeRecorder = null;
+    let rollTimer = null;
+    let clockTimer = null;
+    let wakeLock = null;
+    let totalRecordSec = 0;
+    let chunkStartSec = 0;
+    let liveSegmentCount = 0;
+    let uploadQueue = [];
+    let isProcessingQueue = false;
     let speechRec = null;
+
+    // Async file job state
+    let activeJobId = null;
+    let jobPollTimer = null;
 
     const micBtn = document.getElementById('micBtn');
     const micStatus = document.getElementById('micStatus');
+    const queueStatus = document.getElementById('queueStatus');
     const timerEl = document.getElementById('timer');
     const liveDraftEl = document.getElementById('liveDraft');
     const apiKeyBox = document.getElementById('apiKeyBox');
     const apiKeyLabel = document.getElementById('apiKeyLabel');
     const apiKeyInput = document.getElementById('apiKeyInput');
     const apiKeyHint = document.getElementById('apiKeyHint');
-    const loadingBanner = document.getElementById('loadingBanner');
-    const loadingText = document.getElementById('loadingText');
+    const progressBanner = document.getElementById('progressBanner');
+    const progressText = document.getElementById('progressText');
+    const progressFill = document.getElementById('progressFill');
+    const progressActions = document.getElementById('progressActions');
     const errorBanner = document.getElementById('errorBanner');
     const viOutput = document.getElementById('viOutput');
     const enOutput = document.getElementById('enOutput');
 
-    function updateModeUI() {
-      document.querySelectorAll('#modeGroup button').forEach(b => {
-        b.classList.toggle('active', b.dataset.mode === currentMode);
-      });
+    function fmtClock(sec) {
+      const h = String(Math.floor(sec / 3600)).padStart(2, '0');
+      const m = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
+      const s = String(sec % 60).padStart(2, '0');
+      return `${h}:${m}:${s}`;
+    }
+
+    function fmtShort(sec) {
+      const h = Math.floor(sec / 3600);
+      const m = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
+      const s = String(sec % 60).padStart(2, '0');
+      return h > 0 ? `${String(h).padStart(2,'0')}:${m}:${s}` : `${m}:${s}`;
+    }
+
+    function getApiKey() {
+      if (currentMode === 'local') return '';
+      return (apiKeyInput.value.trim() || localStorage.getItem('vb_key_' + currentMode) || '');
+    }
+
+    function updateControlsUI() {
+      document.querySelectorAll('#modeGroup button').forEach(b =>
+        b.classList.toggle('active', b.dataset.mode === currentMode)
+      );
+      document.querySelectorAll('#langGroup button').forEach(b =>
+        b.classList.toggle('active', b.dataset.lang === currentLang)
+      );
+      document.querySelectorAll('#chunkGroup button').forEach(b =>
+        b.classList.toggle('active', parseInt(b.dataset.sec, 10) === chunkSeconds)
+      );
       if (currentMode === 'local') {
         apiKeyBox.classList.remove('show');
+        document.getElementById('meetingTipBanner').classList.add('show');
       } else {
         apiKeyBox.classList.add('show');
-        const stored = localStorage.getItem('vb_key_' + currentMode) || '';
-        apiKeyInput.value = stored;
+        document.getElementById('meetingTipBanner').classList.remove('show');
+        apiKeyInput.value = localStorage.getItem('vb_key_' + currentMode) || '';
         if (currentMode === 'groq') {
-          apiKeyLabel.textContent = 'Groq API Key (tùy chọn — miễn phí, tốc độ <1 giây)';
-          apiKeyHint.innerHTML = 'Lấy key miễn phí tại <a href="https://console.groq.com/keys" target="_blank">console.groq.com/keys</a>. Key chỉ lưu trong trình duyệt của bạn.';
+          apiKeyLabel.textContent = 'Groq API Key (Rất khuyên dùng cho họp 2 tiếng — miễn phí, cực nhanh)';
+          apiKeyHint.innerHTML = 'Lấy key miễn phí tại <a href="https://console.groq.com/keys" target="_blank">console.groq.com/keys</a>. Key chỉ lưu trên trình duyệt của bạn.';
         } else {
-          apiKeyLabel.textContent = 'Google Gemini API Key (xử lý song ngữ chuẩn xác)';
-          apiKeyHint.innerHTML = 'Lấy key miễn phí tại <a href="https://aistudio.google.com/apikey" target="_blank">aistudio.google.com/apikey</a>. Key chỉ lưu trong trình duyệt của bạn.';
+          apiKeyLabel.textContent = 'Google Gemini API Key (Dịch song ngữ Việt–Anh mượt nhất)';
+          apiKeyHint.innerHTML = 'Lấy key tại <a href="https://aistudio.google.com/apikey" target="_blank">aistudio.google.com/apikey</a>. Key chỉ lưu trên trình duyệt của bạn.';
         }
       }
     }
 
-    function updateLangUI() {
-      document.querySelectorAll('#langGroup button').forEach(b => {
-        b.classList.toggle('active', b.dataset.lang === currentLang);
-      });
-    }
-
-    document.querySelectorAll('#modeGroup button').forEach(b => {
-      b.addEventListener('click', () => {
-        currentMode = b.dataset.mode;
-        localStorage.setItem('vb_mode', currentMode);
-        updateModeUI();
-      });
-    });
-
-    document.querySelectorAll('#langGroup button').forEach(b => {
-      b.addEventListener('click', () => {
-        currentLang = b.dataset.lang;
-        localStorage.setItem('vb_lang', currentLang);
-        updateLangUI();
-      });
-    });
-
+    document.querySelectorAll('#modeGroup button').forEach(b => b.addEventListener('click', () => {
+      currentMode = b.dataset.mode;
+      localStorage.setItem('vb_mode', currentMode);
+      updateControlsUI();
+    }));
+    document.querySelectorAll('#langGroup button').forEach(b => b.addEventListener('click', () => {
+      currentLang = b.dataset.lang;
+      localStorage.setItem('vb_lang', currentLang);
+      updateControlsUI();
+    }));
+    document.querySelectorAll('#chunkGroup button').forEach(b => b.addEventListener('click', () => {
+      chunkSeconds = parseInt(b.dataset.sec, 10);
+      localStorage.setItem('vb_chunk_sec', String(chunkSeconds));
+      updateControlsUI();
+    }));
     document.getElementById('saveKeyBtn').addEventListener('click', () => {
       localStorage.setItem('vb_key_' + currentMode, apiKeyInput.value.trim());
       const btn = document.getElementById('saveKeyBtn');
       btn.textContent = 'Đã lưu ✓';
-      setTimeout(() => btn.textContent = 'Lưu Key', 1400);
+      setTimeout(() => btn.textContent = 'Lưu Key', 1300);
     });
 
     function showError(msg) {
@@ -372,62 +469,134 @@
     }
     function hideError() { errorBanner.classList.remove('show'); }
 
-    function setLoading(show, text) {
-      if (text) loadingText.textContent = text;
-      loadingBanner.classList.toggle('show', show);
+    function showProgress(text, pct, actionsHtml = '') {
+      progressText.textContent = text;
+      progressFill.style.width = Math.max(0, Math.min(100, pct)) + '%';
+      progressActions.innerHTML = actionsHtml;
+      progressBanner.classList.add('show');
+    }
+    function hideProgress() { progressBanner.classList.remove('show'); }
+
+    function persistCurrentTranscript() {
+      localStorage.setItem('vb_live_vi', viOutput.value);
+      localStorage.setItem('vb_live_en', enOutput.value);
+      localStorage.setItem('vb_live_count', String(liveSegmentCount));
     }
 
-    async function sendAudio(blob, filename) {
-      hideError();
-      setLoading(
-        true,
-        currentMode === 'local'
-          ? 'Đang xử lý bằng Whisper nội bộ trên VPS (lần đầu tải model mất ~20-40s, các lần sau nhanh hơn)...'
-          : 'Đang gửi âm thanh xử lý song ngữ Việt & Anh...'
-      );
+    function restoreSavedTranscript() {
+      const vi = localStorage.getItem('vb_live_vi') || '';
+      const en = localStorage.getItem('vb_live_en') || '';
+      liveSegmentCount = parseInt(localStorage.getItem('vb_live_count') || '0', 10);
+      viOutput.value = vi;
+      enOutput.value = en;
+      document.getElementById('metaSegments').textContent = `${liveSegmentCount} đoạn đã xử lý`;
+    }
+
+    viOutput.addEventListener('input', persistCurrentTranscript);
+    enOutput.addEventListener('input', persistCurrentTranscript);
+
+    // ===== LIVE ROLLING 2+ HOUR MICROPHONE RECORDING =====
+    async function acquireWakeLock() {
+      try {
+        if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen');
+      } catch (_) {}
+    }
+    function releaseWakeLock() {
+      if (wakeLock) { try { wakeLock.release(); } catch (_) {} wakeLock = null; }
+    }
+
+    function startNewChunkRecorder() {
+      if (!activeStream) return;
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus' : 'audio/webm';
+      const chunks = [];
+      const startSec = totalRecordSec;
+      chunkStartSec = startSec;
+
+      const rec = new MediaRecorder(activeStream, { mimeType, audioBitsPerSecond: 48000 });
+      rec.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+      rec.onstop = () => {
+        const endSec = Math.max(startSec + 1, totalRecordSec);
+        if (chunks.length > 0) {
+          const blob = new Blob(chunks, { type: mimeType });
+          const label = `[${fmtShort(startSec)} - ${fmtShort(endSec)}]`;
+          enqueueLiveChunk({ blob, label, attempts: 0 });
+        }
+      };
+      rec.start();
+      activeRecorder = rec;
+    }
+
+    function rotateChunkRecorder() {
+      if (!isRecording || !activeRecorder) return;
+      const prev = activeRecorder;
+      startNewChunkRecorder(); // Start next chunk immediately (<50ms gap)
+      try { if (prev.state !== 'inactive') prev.stop(); } catch (_) {}
+    }
+
+    function enqueueLiveChunk(item) {
+      uploadQueue.push(item);
+      updateQueueBadge();
+      processLiveQueue();
+    }
+
+    function updateQueueBadge() {
+      if (uploadQueue.length > 0 || isProcessingQueue) {
+        const pending = uploadQueue.length + (isProcessingQueue ? 1 : 0);
+        queueStatus.textContent = `⏳ Đang xử lý cuốn chiếu (${pending} đoạn trong hàng đợi)...`;
+      } else {
+        queueStatus.textContent = isRecording ? '✅ Đã đồng bộ hết các đoạn trước đó' : '';
+      }
+    }
+
+    async function processLiveQueue() {
+      if (isProcessingQueue || uploadQueue.length === 0) return;
+      isProcessingQueue = true;
+      updateQueueBadge();
+
+      const item = uploadQueue.shift();
       try {
         const fd = new FormData();
-        fd.append('file', blob, filename);
+        fd.append('file', item.blob, 'segment.webm');
         fd.append('mode', currentMode);
         fd.append('source_lang', currentLang);
 
         const headers = {};
-        if (currentMode !== 'local') {
-          const k = (apiKeyInput.value.trim() || localStorage.getItem('vb_key_' + currentMode) || '');
-          if (k) headers['X-Api-Key'] = k;
-        }
+        const key = getApiKey();
+        if (key) headers['X-Api-Key'] = key;
 
         const resp = await fetch('/api/transcribe', { method: 'POST', body: fd, headers });
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.detail || ('HTTP ' + resp.status));
 
-        viOutput.value = data.vi || '';
-        enOutput.value = data.en || '';
-
-        const langLabel = data.detected_language === 'vi' ? 'Nhận diện: Tiếng Việt'
-          : data.detected_language === 'en' ? 'Nhận diện: English'
-          : 'Ngôn ngữ: ' + (data.detected_language || 'auto');
-
-        document.getElementById('metaBar').style.display = 'flex';
-        document.getElementById('metaLang').textContent = langLabel;
-        document.getElementById('metaEngine').textContent = data.engine || currentMode;
-        document.getElementById('metaTime').textContent = `Thời gian xử lý: ${data.elapsed_sec}s`;
-
         if (data.vi || data.en) {
-          saveHistory({
-            time: new Date().toLocaleTimeString('vi-VN'),
-            lang: langLabel,
-            engine: data.engine,
-            vi: data.vi || '',
-            en: data.en || ''
-          });
-        } else {
-          showError('Không nghe thấy giọng nói rõ ràng trong đoạn ghi âm này.');
+          liveSegmentCount++;
+          const viLine = `${item.label} ${data.vi || ''}`.trim();
+          const enLine = `${item.label} ${data.en || ''}`.trim();
+          viOutput.value = viOutput.value ? (viOutput.value + '\n\n' + viLine) : viLine;
+          enOutput.value = enOutput.value ? (enOutput.value + '\n\n' + enLine) : enLine;
+          viOutput.scrollTop = viOutput.scrollHeight;
+          enOutput.scrollTop = enOutput.scrollHeight;
+          document.getElementById('metaSegments').textContent = `${liveSegmentCount} đoạn đã xử lý`;
+          const engEl = document.getElementById('metaEngine');
+          engEl.style.display = 'inline-block';
+          engEl.textContent = `${data.engine} (${data.elapsed_sec}s)`;
+          persistCurrentTranscript();
         }
       } catch (err) {
-        showError(err.message || String(err));
+        if (item.attempts < 2) {
+          item.attempts++;
+          uploadQueue.unshift(item);
+          await new Promise(r => setTimeout(r, 2000));
+        } else {
+          showError(`Đoạn ${item.label} lỗi sau 3 lần thử: ${err.message}`);
+        }
       } finally {
-        setLoading(false);
+        // Release blob reference immediately to keep browser RAM flat over 2+ hours
+        item.blob = null;
+        isProcessingQueue = false;
+        updateQueueBadge();
+        if (uploadQueue.length > 0) processLiveQueue();
       }
     }
 
@@ -443,9 +612,11 @@
         liveDraftEl.classList.add('show');
         speechRec.onresult = (e) => {
           let txt = '';
-          for (let i = 0; i < e.results.length; i++) txt += e.results[i][0].transcript + ' ';
-          liveDraftEl.textContent = 'Bản nháp trực tiếp: ' + txt.trim();
+          const start = Math.max(0, e.results.length - 4);
+          for (let i = start; i < e.results.length; i++) txt += e.results[i][0].transcript + ' ';
+          liveDraftEl.textContent = 'Bản nháp live: ' + txt.trim();
         };
+        speechRec.onend = () => { if (isRecording && speechRec) { try { speechRec.start(); } catch (_) {} } };
         speechRec.onerror = () => {};
         speechRec.start();
       } catch (_) {}
@@ -453,8 +624,9 @@
 
     function stopLivePreview() {
       if (speechRec) {
-        try { speechRec.stop(); } catch (_) {}
+        const ref = speechRec;
         speechRec = null;
+        try { ref.stop(); } catch (_) {}
       }
       liveDraftEl.classList.remove('show');
     }
@@ -463,47 +635,256 @@
       hideError();
       if (!isRecording) {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          showError('Trình duyệt yêu cầu truy cập qua HTTPS (hoặc localhost) để bật Micro.');
+          showError('Cần truy cập qua HTTPS để trình duyệt cho bật Micro.');
           return;
         }
         try {
-          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-          const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-            ? 'audio/webm;codecs=opus' : 'audio/webm';
-          mediaRecorder = new MediaRecorder(stream, { mimeType });
-          audioChunks = [];
-          mediaRecorder.ondataavailable = e => { if (e.data.size > 0) audioChunks.push(e.data); };
-          mediaRecorder.onstop = () => {
-            stream.getTracks().forEach(t => t.stop());
-            const blob = new Blob(audioChunks, { type: mimeType });
-            sendAudio(blob, 'recording.webm');
-          };
-          mediaRecorder.start();
+          activeStream = await navigator.mediaDevices.getUserMedia({ audio: true });
           isRecording = true;
-          recordSeconds = 0;
-          timerEl.textContent = '00:00';
-          timerInterval = setInterval(() => {
-            recordSeconds++;
-            const m = String(Math.floor(recordSeconds / 60)).padStart(2, '0');
-            const s = String(recordSeconds % 60).padStart(2, '0');
-            timerEl.textContent = `${m}:${s}`;
+          totalRecordSec = 0;
+          timerEl.textContent = '00:00:00';
+          await acquireWakeLock();
+          startNewChunkRecorder();
+
+          clockTimer = setInterval(() => {
+            totalRecordSec++;
+            timerEl.textContent = fmtClock(totalRecordSec);
           }, 1000);
+          rollTimer = setInterval(rotateChunkRecorder, chunkSeconds * 1000);
+
           micBtn.classList.add('recording');
           micBtn.textContent = '⏹️';
-          micStatus.textContent = 'Đang ghi âm... Bấm lại nút đỏ để dừng và chuyển văn bản';
+          micStatus.innerHTML = `🔴 <strong>Đang ghi âm cuộc họp...</strong> Tự động cắt gửi mỗi <strong>${chunkSeconds / 60} phút</strong>. Bấm nút đỏ để kết thúc.`;
           startLivePreview();
         } catch (err) {
-          showError('Không truy cập được Micro: ' + err.message);
+          showError('Không mở được Micro: ' + err.message);
         }
       } else {
         isRecording = false;
-        clearInterval(timerInterval);
+        clearInterval(clockTimer);
+        clearInterval(rollTimer);
+        releaseWakeLock();
+        stopLivePreview();
+
+        const lastRec = activeRecorder;
+        activeRecorder = null;
+        if (lastRec && lastRec.state !== 'inactive') {
+          try { lastRec.stop(); } catch (_) {}
+        }
+        if (activeStream) {
+          activeStream.getTracks().forEach(t => t.stop());
+          activeStream = null;
+        }
         micBtn.classList.remove('recording');
         micBtn.textContent = '🎙️';
-        micStatus.textContent = 'Bấm nút Micro để bắt đầu nói, bấm lần nữa để chuyển thành văn bản';
-        stopLivePreview();
-        if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop();
+        micStatus.innerHTML = '<strong>Chế độ Họp dài cuốn chiếu:</strong> Tự động cắt gửi từng đoạn theo thời gian đã chọn → hiện chữ liên tục, không sợ rớt mạng hay quá tải!';
       }
+    });
+
+    // ===== CHUNKED LARGE FILE UPLOAD (UP TO 350 MB / 2-3 HOURS) =====
+    async function uploadLargeMeetingFile(file) {
+      hideError();
+      if (file.size > 350 * 1024 * 1024) {
+        showError('File vượt quá giới hạn 350 MB.');
+        return;
+      }
+      if (currentMode !== 'local' && !getApiKey()) {
+        showError(`Vui lòng nhập ${currentMode.toUpperCase()} API Key trước (hoặc chọn chế độ Nội bộ VPS).`);
+        return;
+      }
+
+      try {
+        showProgress(`Đang khởi tạo tải file "${file.name}"...`, 2);
+        const initFd = new FormData();
+        initFd.append('filename', file.name);
+        initFd.append('mode', currentMode);
+        initFd.append('source_lang', currentLang);
+        initFd.append('segment_sec', String(chunkSeconds));
+
+        const initResp = await fetch('/api/jobs/init', { method: 'POST', body: initFd });
+        const initData = await initResp.json();
+        if (!initResp.ok) throw new Error(initData.detail || 'Không khởi tạo được job');
+        const jobId = initData.job_id;
+
+        // Upload in 20 MB parts to stay well below Cloudflare's 100 MB body cap
+        const PART_SIZE = 20 * 1024 * 1024;
+        const totalParts = Math.max(1, Math.ceil(file.size / PART_SIZE));
+        for (let i = 0; i < totalParts; i++) {
+          const slice = file.slice(i * PART_SIZE, Math.min(file.size, (i + 1) * PART_SIZE));
+          const partFd = new FormData();
+          partFd.append('part', slice, `part_${i}.bin`);
+          const pct = Math.round(((i + 0.5) / totalParts) * 100);
+          showProgress(`Đang tải file lên VPS (phần ${i + 1}/${totalParts} — ${(file.size / 1048576).toFixed(1)} MB)...`, pct);
+
+          const partResp = await fetch(`/api/jobs/${jobId}/part`, { method: 'POST', body: partFd });
+          const partData = await partResp.json();
+          if (!partResp.ok) throw new Error(partData.detail || 'Lỗi tải phần file');
+        }
+
+        const headers = {};
+        const key = getApiKey();
+        if (key) headers['X-Api-Key'] = key;
+
+        const startResp = await fetch(`/api/jobs/${jobId}/start`, { method: 'POST', headers });
+        const startData = await startResp.json();
+        if (!startResp.ok) throw new Error(startData.detail || 'Không bắt đầu được xử lý');
+
+        attachToJob(jobId);
+        refreshJobs();
+      } catch (err) {
+        hideProgress();
+        showError(err.message || String(err));
+      }
+    }
+
+    function attachToJob(jobId) {
+      activeJobId = jobId;
+      if (jobPollTimer) clearInterval(jobPollTimer);
+      pollActiveJob();
+      jobPollTimer = setInterval(pollActiveJob, 2500);
+    }
+
+    async function pollActiveJob() {
+      if (!activeJobId) return;
+      try {
+        const resp = await fetch(`/api/jobs/${activeJobId}`);
+        if (!resp.ok) {
+          clearInterval(jobPollTimer);
+          activeJobId = null;
+          hideProgress();
+          return;
+        }
+        const job = await resp.json();
+
+        viOutput.value = job.vi || '';
+        enOutput.value = job.en || '';
+        liveSegmentCount = job.completed_chunks || 0;
+        document.getElementById('metaSegments').textContent = `${job.completed_chunks}/${job.total_chunks || '?'} đoạn (${job.filename})`;
+        if (job.engine) {
+          const engEl = document.getElementById('metaEngine');
+          engEl.style.display = 'inline-block';
+          engEl.textContent = `${job.engine} · ${job.elapsed_sec}s`;
+        }
+        persistCurrentTranscript();
+
+        if (job.status === 'splitting') {
+          showProgress(
+            `Đang dùng ffmpeg cắt file "${job.filename}" thành từng đoạn ${job.segment_sec / 60} phút...`,
+            8,
+            `<button type="button" class="btn-sm btn-danger" onclick="cancelJob('${job.id}')">⏹️ Hủy</button>`
+          );
+        } else if (job.status === 'processing') {
+          const pct = job.total_chunks ? Math.round((job.completed_chunks / job.total_chunks) * 100) : 10;
+          showProgress(
+            `Đang xử lý "${job.filename}": đoạn ${job.completed_chunks}/${job.total_chunks} (${pct}%) — đã chạy ${job.elapsed_sec}s`,
+            pct,
+            `<button type="button" class="btn-sm btn-danger" onclick="cancelJob('${job.id}')">⏹️ Hủy</button>`
+          );
+        } else {
+          clearInterval(jobPollTimer);
+          jobPollTimer = null;
+          hideProgress();
+          if (job.status === 'failed') {
+            showError(`Xử lý file thất bại: ${job.error}`);
+          } else if (job.status === 'cancelled') {
+            showError(`Đã hủy xử lý "${job.filename}" và xóa file tạm.`);
+          }
+          refreshJobs();
+          checkHealth();
+        }
+      } catch (_) {}
+    }
+
+    async function cancelJob(jobId) {
+      await fetch(`/api/jobs/${jobId}/cancel`, { method: 'POST' });
+      refreshJobs();
+    }
+
+    async function deleteJob(jobId) {
+      await fetch(`/api/jobs/${jobId}`, { method: 'DELETE' });
+      if (activeJobId === jobId) {
+        clearInterval(jobPollTimer);
+        activeJobId = null;
+        hideProgress();
+      }
+      refreshJobs();
+      checkHealth();
+    }
+
+    async function refreshJobs() {
+      try {
+        const resp = await fetch('/api/jobs');
+        const data = await resp.json();
+        document.getElementById('storageText').textContent = `${data.storage_used_mb} MB / ${data.storage_max_mb} MB`;
+        const list = document.getElementById('jobList');
+        if (!data.jobs || !data.jobs.length) {
+          list.innerHTML = '<div class="subtitle">Chưa có job file nào trên VPS.</div>';
+          return;
+        }
+        const statusMap = {
+          uploading: '⬆️ Đang tải lên',
+          splitting: '✂️ Đang cắt đoạn',
+          processing: '⏳ Đang xử lý',
+          completed: '✅ Hoàn tất',
+          failed: '❌ Lỗi',
+          cancelled: '⏹️ Đã hủy'
+        };
+        list.innerHTML = data.jobs.map(j => `
+          <div class="job-row">
+            <div class="job-info">
+              <strong>${escapeHtml(j.filename)}</strong>
+              <span class="subtitle">${statusMap[j.status] || j.status} · ${j.completed_chunks}/${j.total_chunks || '?'} đoạn · ${j.elapsed_sec}s · ${j.mode}</span>
+            </div>
+            <div class="job-actions">
+              <button type="button" class="btn-sm" onclick="attachToJob('${j.id}')">👁️ Xem</button>
+              <a class="btn-sm" style="text-decoration:none;" href="/api/jobs/${j.id}/export">💾 Tải .md</a>
+              ${(j.status === 'processing' || j.status === 'splitting') ? `<button type="button" class="btn-sm btn-danger" onclick="cancelJob('${j.id}')">⏹️ Hủy</button>` : ''}
+              <button type="button" class="btn-sm btn-danger" onclick="deleteJob('${j.id}')">🗑️ Xóa</button>
+            </div>
+          </div>
+        `).join('');
+      } catch (_) {}
+    }
+
+    document.getElementById('cleanupVpsBtn').addEventListener('click', async () => {
+      const btn = document.getElementById('cleanupVpsBtn');
+      btn.textContent = 'Đang dọn...';
+      try {
+        const r = await fetch('/api/storage/cleanup', { method: 'DELETE' });
+        const d = await r.json();
+        document.getElementById('storageText').textContent = `${d.used_mb} MB / ${d.max_mb} MB`;
+        btn.textContent = `Đã dọn (${d.removed} mục) ✓`;
+        refreshJobs();
+        setTimeout(() => btn.textContent = '🧹 Dọn sạch bộ nhớ tạm VPS', 1800);
+      } catch {
+        btn.textContent = '🧹 Dọn sạch bộ nhớ tạm VPS';
+      }
+    });
+
+    document.getElementById('refreshJobsBtn').addEventListener('click', () => {
+      refreshJobs();
+      checkHealth();
+    });
+
+    document.getElementById('exportLocalBtn').addEventListener('click', () => {
+      const content = `# Biên bản cuộc họp song ngữ (Voice Bridge)\n\n## 🇻🇳 TIẾNG VIỆT\n${viOutput.value || '(Trống)'}\n\n## 🇬🇧 ENGLISH\n${enOutput.value || '(Empty)'}\n`;
+      const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+      a.download = `bien-ban-cuoc-hop-${stamp}.md`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+    });
+
+    document.getElementById('clearSessionBtn').addEventListener('click', () => {
+      viOutput.value = '';
+      enOutput.value = '';
+      liveSegmentCount = 0;
+      document.getElementById('metaSegments').textContent = '0 đoạn đã xử lý';
+      localStorage.removeItem('vb_live_vi');
+      localStorage.removeItem('vb_live_en');
+      localStorage.removeItem('vb_live_count');
     });
 
     const dropZone = document.getElementById('dropZone');
@@ -514,11 +895,11 @@
     dropZone.addEventListener('drop', e => {
       e.preventDefault();
       dropZone.classList.remove('dragover');
-      if (e.dataTransfer.files.length) sendAudio(e.dataTransfer.files[0], e.dataTransfer.files[0].name);
+      if (e.dataTransfer.files.length) uploadLargeMeetingFile(e.dataTransfer.files[0]);
     });
     fileInput.addEventListener('change', () => {
       if (fileInput.files.length) {
-        sendAudio(fileInput.files[0], fileInput.files[0].name);
+        uploadLargeMeetingFile(fileInput.files[0]);
         fileInput.value = '';
       }
     });
@@ -536,59 +917,30 @@
       const val = document.getElementById(id).value.trim();
       if (!val || !('speechSynthesis' in window)) return;
       window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(val);
+      const u = new SpeechSynthesisUtterance(val.slice(0, 1000));
       u.lang = lang;
       window.speechSynthesis.speak(u);
-    }
-
-    function saveHistory(item) {
-      const arr = JSON.parse(localStorage.getItem('vb_history') || '[]');
-      arr.unshift(item);
-      localStorage.setItem('vb_history', JSON.stringify(arr.slice(0, 15)));
-      renderHistory();
-    }
-
-    function renderHistory() {
-      const list = document.getElementById('historyList');
-      const arr = JSON.parse(localStorage.getItem('vb_history') || '[]');
-      if (!arr.length) {
-        list.innerHTML = '<div class="subtitle">Chưa có bản ghi nào.</div>';
-        return;
-      }
-      list.innerHTML = arr.map(h => `
-        <div class="history-item">
-          <div class="history-meta"><span>${h.time} · ${h.lang}</span><span>${h.engine || ''}</span></div>
-          <div class="history-pair">
-            <div class="history-col"><strong>🇻🇳 VI:</strong> ${escapeHtml(h.vi)}</div>
-            <div class="history-col"><strong>🇬🇧 EN:</strong> ${escapeHtml(h.en)}</div>
-          </div>
-        </div>
-      `).join('');
     }
 
     function escapeHtml(s) {
       return (s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     }
 
-    document.getElementById('clearHistoryBtn').addEventListener('click', () => {
-      localStorage.removeItem('vb_history');
-      renderHistory();
-    });
-
     async function checkHealth() {
       try {
         const r = await fetch('/api/health');
         const d = await r.json();
-        document.getElementById('healthText').textContent = `Sẵn sàng · Whisper ${d.local_model}`;
+        document.getElementById('healthText').textContent = `v${d.version} · Whisper ${d.local_model}`;
+        document.getElementById('storageText').textContent = `${d.storage_used_mb} MB / ${d.storage_max_mb} MB`;
       } catch {
-        document.getElementById('healthText').textContent = 'Không kết nối được API';
+        document.getElementById('healthText').textContent = 'Mất kết nối API';
       }
     }
 
-    updateModeUI();
-    updateLangUI();
-    renderHistory();
+    updateControlsUI();
+    restoreSavedTranscript();
     checkHealth();
+    refreshJobs();
   </script>
 </body>
 </html>

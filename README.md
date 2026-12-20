@@ -1,20 +1,12 @@
-# Voice Bridge — Speech to Text (Tiếng Việt & English)
+# Voice Bridge v2 — Ghi Âm & Chuyển Văn Bản Cuộc Họp Dài (Tiếng Việt & English)
 
-Ứng dụng web chuyển giọng nói đầu vào (ghi âm trực tiếp từ Micro hoặc tải file âm thanh/video) thành văn bản đầu ra **đồng thời cả Tiếng Việt và Tiếng Anh**, chạy hoàn toàn độc lập bằng Docker Compose.
+Ứng dụng web chuyển giọng nói đầu vào (hỗ trợ **cuộc họp dài 2+ tiếng**) thành văn bản đầu ra **đồng thời cả Tiếng Việt và Tiếng Anh**, chạy hoàn toàn độc lập bằng Docker Compose.
 
-## Tính năng
-- **Ghi âm trực tiếp từ Micro** (có xem bản nháp trực tiếp trên Chrome/Edge) hoặc **tải file âm thanh/video** (`.mp3`, `.wav`, `.m4a`, `.webm`, `.ogg`, `.mp4`).
-- **3 chế độ xử lý linh hoạt:**
-  1. **Nội bộ VPS (Mặc định — Miễn phí, không cần API key):** `faster-whisper` (`small`, `int8`, giới hạn 2 CPU / 2 GB RAM để không ảnh hưởng dự án khác) + dịch song ngữ tự động.
-  2. **Groq API (< 1 giây):** Dùng `whisper-large-v3-turbo` + `llama-3.3-70b-versatile`.
-  3. **Gemini API:** Dùng `gemini-2.5-flash` xuất song ngữ Việt & Anh trong 1 lần gọi.
-- **Tách biệt hoàn toàn:** Cài tại `/opt/voice-bridge`, port nội bộ `127.0.0.1:3100`, đi kèm container Cloudflare Quick Tunnel riêng (`voice-bridge-tunnel`) để có sẵn HTTPS cho phép bật Micro ngay lập tức.
-
-## Triển khai trên VPS (tách biệt tại `/opt/voice-bridge`)
-```bash
-git clone https://github.com/TBHNhien/voice-bridge.git /opt/voice-bridge
-cd /opt/voice-bridge
-docker compose up -d --build
-# Lấy link HTTPS để mở trên trình duyệt / điện thoại:
-docker logs voice-bridge-tunnel 2>&1 | grep trycloudflare.com
-```
+## Tính năng v2 (Hỗ trợ họp dài 2–3 tiếng)
+- **Ghi âm trực tiếp cuốn chiếu:** Tự động cắt và gửi từng đoạn `1 / 2 / 3 phút` một (giữ màn hình không ngủ bằng Wake Lock), hiện kết quả song ngữ nối tiếp kèm mốc thời gian `[00:00 - 02:00]`, tự lưu vào trình duyệt để không mất bài họp.
+- **Upload file họp dài tới `350 MB`:** Tự chia nhỏ phần tải lên `20 MB` (không bao giờ dính giới hạn 100 MB hay timeout của Cloudflare), chạy nền cắt đoạn bằng `ffmpeg`, hiển thị thanh tiến độ `%` và xuất file biên bản `.md`.
+- **Cơ chế tự động & thủ công dọn bộ nhớ trên VPS:**
+  - Xóa file audio gốc **ngay lập tức** sau khi tách đoạn, và xóa từng đoạn `.wav` ngay sau khi chuyển sang chữ.
+  - Tự động dọn job cũ quá `24 giờ` và giới hạn trần `1024 MB`.
+  - Có nút **🗑️ Xóa từng Job** và **🧹 Dọn sạch bộ nhớ tạm VPS** ngay trên giao diện web.
+- **3 chế độ xử lý:** Nội bộ VPS (`faster-whisper` miễn phí), **Groq API (<1s/đoạn — khuyên dùng cho họp 2 tiếng)**, hoặc **Gemini API**.
