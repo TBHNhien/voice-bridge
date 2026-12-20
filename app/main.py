@@ -604,29 +604,34 @@ async def transcribe_groq(wav_path: str, source_lang: str, api_key: str) -> dict
         target_name = "English" if target_lang == "en" else "Vietnamese"
 
         translated = ""
-        try:
-            chat_resp = await client.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={**headers, "Content-Type": "application/json"},
-                json={
-                    "model": "llama-3.3-70b-versatile",
-                    "temperature": 0.1,
-                    "messages": [
-                        {
-                            "role": "system",
-                            "content": (
-                                f"Translate the user's text accurately and naturally into {target_name}. "
-                                "Output ONLY the translated text without quotes, labels, or explanations."
-                            ),
-                        },
-                        {"role": "user", "content": original_text},
-                    ],
-                },
-            )
-            if chat_resp.status_code == 200:
-                translated = chat_resp.json()["choices"][0]["message"]["content"].strip()
-        except Exception:
-            translated = ""
+        used_llm = ""
+        for groq_llm in ("openai/gpt-oss-20b", "openai/gpt-oss-120b"):
+            try:
+                chat_resp = await client.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={**headers, "Content-Type": "application/json"},
+                    json={
+                        "model": groq_llm,
+                        "temperature": 0.1,
+                        "messages": [
+                            {
+                                "role": "system",
+                                "content": (
+                                    f"Translate the user's text accurately and naturally into {target_name}. "
+                                    "Output ONLY the translated text without quotes, labels, or explanations."
+                                ),
+                            },
+                            {"role": "user", "content": original_text},
+                        ],
+                    },
+                )
+                if chat_resp.status_code == 200:
+                    translated = (chat_resp.json()["choices"][0]["message"]["content"] or "").strip()
+                    if translated:
+                        used_llm = groq_llm
+                        break
+            except Exception:
+                continue
 
         if not translated:
             translated = translate_text(
@@ -649,7 +654,7 @@ async def transcribe_groq(wav_path: str, source_lang: str, api_key: str) -> dict
             "vi": vi_text,
             "en": en_text,
             "duration_sec": round(duration, 2),
-            "engine": "Groq Whisper Large-v3-Turbo + Llama 3.3",
+            "engine": f"Groq Whisper Large-v3-Turbo + {used_llm or 'Fallback Translator'}",
         }
 
 
