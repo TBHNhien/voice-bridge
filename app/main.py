@@ -15,9 +15,26 @@ from typing import Any, Literal, Optional
 
 import httpx
 from deep_translator import GoogleTranslator
-from fastapi import Body, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import Body, Cookie, Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
+
+from app.auth import (
+    SESSION_COOKIE_NAME,
+    SESSION_TTL_SECONDS,
+    authenticate_user,
+    change_own_password,
+    delete_user_by_id,
+    get_user_by_session,
+    init_auth_db,
+    list_users,
+    register_user,
+    require_superadmin,
+    require_user,
+    reset_user_password,
+    revoke_session,
+    update_user_status,
+)
 
 APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = APP_DIR / "static"
@@ -48,7 +65,7 @@ SETTINGS_FILE = RECORDINGS_ROOT / "_settings.json"
 
 VN_TZ = timezone(timedelta(hours=7))
 
-app = FastAPI(title="Voice Bridge v2.1 — Long Meeting Recorder & Vault (VI / EN)", version="2.1.0")
+app = FastAPI(title="Voice Bridge v3.0 — Secure Long Meeting Recorder & Vault (VI / EN)", version="3.0.0")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 _whisper_lock = threading.Lock()
@@ -814,6 +831,7 @@ async def _periodic_cleanup_loop():
 
 @app.on_event("startup")
 async def on_startup():
+    init_auth_db()
     if JOBS_ROOT.exists():
         for child in JOBS_ROOT.iterdir():
             if child.is_dir():
@@ -1018,6 +1036,114 @@ async def index():
 
 @app.get("/api/health")
 async def health():
+    return {"status": "ok", "version": "3.0.0"}
+
+
+# ================= AUTH & SUPERADMIN APPROVAL ROUTES =================
+
+@app.post("/api/auth/register")
+async def api_register(payload: dict[str, Any] = Body(...)):
+    user = register_user(
+        username=str(payload.get("username", "")),
+        password=str(payload.get("password", "")),
+        full_name=str(payload.get("full_name", "")),
+    )
+    return {
+        "message": "Đăng ký thành công! Tài khoản đang chờ Superadmin phê duyệt.",
+        "user": user,
+    }
+
+
+@app.post("/api/auth/login")
+async def api_login(request: Request, response: Response, payload: dict[str, Any] = Body(...)):
+    user, token = authenticate_user(
+        username=str(payload.get("username", "")),
+        password=str(payload.get("password", "")),
+    )
+    is_https = (
+        request.headers.get("x-forwarded-proto", "").lower() == "https"
+        or request.url.scheme == "https"
+    )
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        path="/",
+    )
+    return {"user": user}
+
+
+@app.post("/api/auth/logout")
+async def api_logout(
+    response: Response,
+    vb_session: Optional[str] = Cookie(default=None, alias=SESSION_COOKIE_NAME),
+):
+    revoke_session(vb_session)
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return {"ok": True}
+
+
+@app.get("/api/auth/me")
+async def api_me(user: dict[str, Any] = Depends(require_user)):
+    return {"user": user}
+
+
+@app.post("/api/auth/change-password")
+async def api_change_password(
+    payload: dict[str, Any] = Body(...),
+    user: dict[str, Any] = Depends(require_user),
+):
+    change_own_password(
+        user_id=user["id"],
+        old_password=str(payload.get("old_password", "")),
+        new_password=str(payload.get("new_password", "")),
+    )
+    return {"message": "Đổi mật khẩu thành công!"}
+
+
+@app.get("/api/admin/users")
+async def api_admin_list_users(_: dict[str, Any] = Depends(require_superadmin)):
+    users = list_users()
+    pending_count = sum(1 for u in users if u["status"] == "pending")
+    return {"users": users, "pending_count": pending_count}
+
+
+@app.post("/api/admin/users/{user_id}/approve")
+async def api_admin_approve_user(user_id: int, admin: dict[str, Any] = Depends(require_superadmin)):
+    return {"user": update_user_status(user_id, "approved", admin["username"])}
+
+
+@app.post("/api/admin/users/{user_id}/reject")
+async def api_admin_reject_user(user_id: int, admin: dict[str, Any] = Depends(require_superadmin)):
+    return {"user": update_user_status(user_id, "rejected", admin["username"])}
+
+
+@app.post("/api/admin/users/{user_id}/disable")
+async def api_admin_disable_user(user_id: int, admin: dict[str, Any] = Depends(require_superadmin)):
+    return {"user": update_user_status(user_id, "disabled", admin["username"])}
+
+
+@app.post("/api/admin/users/{user_id}/reset-password")
+async def api_admin_reset_password(
+    user_id: int,
+    payload: dict[str, Any] = Body(...),
+    _: dict[str, Any] = Depends(require_superadmin),
+):
+    reset_user_password(user_id, str(payload.get("new_password", "")))
+    return {"message": "Đã đặt lại mật khẩu thành công."}
+
+
+@app.delete("/api/admin/users/{user_id}")
+async def api_admin_delete_user(user_id: int, _: dict[str, Any] = Depends(require_superadmin)):
+    delete_user_by_id(user_id)
+    return {"deleted": user_id}
+
+
+@app.get("/api/status")
+async def system_status(user: dict[str, Any] = Depends(require_user)):
     tmp_mb = round(get_dir_size_bytes(JOBS_ROOT) / (1024 * 1024), 2)
     vault_cfg = load_vault_settings()
     recs = list_all_recordings()
@@ -1025,9 +1151,10 @@ async def health():
     with _jobs_lock:
         active_count = sum(1 for j in _jobs.values() if j["status"] in ("uploading", "splitting", "processing"))
         total_jobs = len(_jobs)
+    pending_users = sum(1 for u in list_users() if u["status"] == "pending") if user["role"] == "superadmin" else 0
     return {
         "status": "ok",
-        "version": "2.1.0",
+        "version": "3.0.0",
         "local_model": WHISPER_MODEL_NAME,
         "local_model_loaded": _whisper_loaded,
         "server_has_groq_key": bool(DEFAULT_GROQ_KEY),
@@ -1041,16 +1168,20 @@ async def health():
         "auto_cleanup_hours": AUTO_CLEANUP_HOURS,
         "active_jobs": active_count,
         "total_jobs": total_jobs,
+        "pending_users": pending_users,
     }
 
 
 @app.get("/api/settings")
-async def get_settings():
+async def get_settings(_: dict[str, Any] = Depends(require_user)):
     return load_vault_settings()
 
 
 @app.put("/api/settings")
-async def update_settings(payload: dict[str, Any] = Body(...)):
+async def update_settings(
+    payload: dict[str, Any] = Body(...),
+    _: dict[str, Any] = Depends(require_superadmin),
+):
     updated = save_vault_settings(payload)
     recs = list_all_recordings()
     return {
@@ -1066,6 +1197,7 @@ async def update_settings(payload: dict[str, Any] = Body(...)):
 async def start_recording_session(
     title: str = Form(""),
     mode: Literal["local", "groq", "gemini"] = Form("local"),
+    _: dict[str, Any] = Depends(require_user),
 ):
     now = time.time()
     rec_id = f"rec_{uuid.uuid4().hex[:10]}"
@@ -1090,7 +1222,7 @@ async def start_recording_session(
 
 
 @app.post("/api/recordings/{rec_id}/finish")
-async def finish_recording_session(rec_id: str):
+async def finish_recording_session(rec_id: str, _: dict[str, Any] = Depends(require_user)):
     rec_dir = _recording_dir(rec_id)
     if not (rec_dir / "meta.json").exists():
         raise HTTPException(status_code=404, detail="Không tìm thấy phiên ghi âm.")
@@ -1113,7 +1245,7 @@ async def finish_recording_session(rec_id: str):
 
 
 @app.get("/api/recordings")
-async def get_recordings():
+async def get_recordings(_: dict[str, Any] = Depends(require_user)):
     cfg = load_vault_settings()
     recs = list_all_recordings()
     used_mb = round(sum(r["size_bytes"] for r in recs) / (1024 * 1024), 2)
@@ -1145,7 +1277,7 @@ async def get_recordings():
 
 
 @app.get("/api/recordings/{rec_id}")
-async def get_recording_detail(rec_id: str):
+async def get_recording_detail(rec_id: str, _: dict[str, Any] = Depends(require_user)):
     rec_dir = _recording_dir(rec_id)
     meta = _load_recording_meta(rec_dir)
     if not meta:
@@ -1157,7 +1289,7 @@ async def get_recording_detail(rec_id: str):
 
 
 @app.get("/api/recordings/{rec_id}/audio")
-async def download_recording_audio(rec_id: str, download: int = 0):
+async def download_recording_audio(rec_id: str, download: int = 0, _: dict[str, Any] = Depends(require_user)):
     rec_dir = _recording_dir(rec_id)
     meta = _load_recording_meta(rec_dir)
     if not meta:
@@ -1176,7 +1308,7 @@ async def download_recording_audio(rec_id: str, download: int = 0):
 
 
 @app.get("/api/recordings/{rec_id}/export")
-async def export_recording_markdown(rec_id: str):
+async def export_recording_markdown(rec_id: str, _: dict[str, Any] = Depends(require_user)):
     rec_dir = _recording_dir(rec_id)
     meta = _load_recording_meta(rec_dir)
     if not meta:
@@ -1204,7 +1336,7 @@ async def export_recording_markdown(rec_id: str):
 
 
 @app.delete("/api/recordings/{rec_id}")
-async def delete_recording(rec_id: str):
+async def delete_recording(rec_id: str, _: dict[str, Any] = Depends(require_user)):
     rec_dir = _recording_dir(rec_id)
     if not rec_dir.exists():
         raise HTTPException(status_code=404, detail="Không tìm thấy bản ghi.")
@@ -1219,7 +1351,7 @@ async def delete_recording(rec_id: str):
 
 
 @app.delete("/api/recordings")
-async def clear_all_recordings():
+async def clear_all_recordings(_: dict[str, Any] = Depends(require_superadmin)):
     removed = 0
     with _rec_lock:
         for r in list_all_recordings():
@@ -1244,6 +1376,7 @@ async def transcribe(
     recording_id: str = Form(""),
     segment_label: str = Form(""),
     x_api_key: Optional[str] = Header(default=None),
+    _: dict[str, Any] = Depends(require_user),
 ):
     started = time.perf_counter()
     raw_bytes = await file.read()
@@ -1291,6 +1424,7 @@ async def init_job(
     source_lang: Literal["auto", "vi", "en"] = Form("auto"),
     segment_sec: int = Form(DEFAULT_SEGMENT_SECONDS),
     save_to_vault: bool = Form(True),
+    _: dict[str, Any] = Depends(require_user),
 ):
     cleanup_stale_jobs(force_all_finished=False)
     segment_sec = max(60, min(300, segment_sec))
@@ -1330,7 +1464,7 @@ async def init_job(
 
 
 @app.post("/api/jobs/{job_id}/part")
-async def upload_job_part(job_id: str, part: UploadFile = File(...)):
+async def upload_job_part(job_id: str, part: UploadFile = File(...), _: dict[str, Any] = Depends(require_user)):
     with _jobs_lock:
         job = _jobs.get(job_id)
         if not job or job["status"] != "uploading":
@@ -1362,7 +1496,7 @@ async def upload_job_part(job_id: str, part: UploadFile = File(...)):
 
 
 @app.post("/api/jobs/{job_id}/start")
-async def start_job(job_id: str, x_api_key: Optional[str] = Header(default=None)):
+async def start_job(job_id: str, x_api_key: Optional[str] = Header(default=None), _: dict[str, Any] = Depends(require_user)):
     with _jobs_lock:
         job = _jobs.get(job_id)
         if not job:
@@ -1384,7 +1518,7 @@ async def start_job(job_id: str, x_api_key: Optional[str] = Header(default=None)
 
 
 @app.get("/api/jobs")
-async def list_jobs():
+async def list_jobs(_: dict[str, Any] = Depends(require_user)):
     with _jobs_lock:
         items = sorted(_jobs.values(), key=lambda j: j["created_at"], reverse=True)
         return {
@@ -1395,7 +1529,7 @@ async def list_jobs():
 
 
 @app.get("/api/jobs/{job_id}")
-async def get_job(job_id: str):
+async def get_job(job_id: str, _: dict[str, Any] = Depends(require_user)):
     with _jobs_lock:
         job = _jobs.get(job_id)
         if not job:
@@ -1404,7 +1538,7 @@ async def get_job(job_id: str):
 
 
 @app.post("/api/jobs/{job_id}/cancel")
-async def cancel_job(job_id: str):
+async def cancel_job(job_id: str, _: dict[str, Any] = Depends(require_user)):
     with _jobs_lock:
         job = _jobs.get(job_id)
         if not job:
@@ -1418,7 +1552,7 @@ async def cancel_job(job_id: str):
 
 
 @app.delete("/api/jobs/{job_id}")
-async def delete_job(job_id: str):
+async def delete_job(job_id: str, _: dict[str, Any] = Depends(require_user)):
     with _jobs_lock:
         job = _jobs.get(job_id)
         if not job:
@@ -1434,7 +1568,7 @@ async def delete_job(job_id: str):
 
 
 @app.get("/api/jobs/{job_id}/export")
-async def export_job(job_id: str):
+async def export_job(job_id: str, _: dict[str, Any] = Depends(require_user)):
     with _jobs_lock:
         job = _jobs.get(job_id)
         if not job:
@@ -1461,5 +1595,5 @@ async def export_job(job_id: str):
 
 
 @app.delete("/api/storage/cleanup")
-async def manual_cleanup():
+async def manual_cleanup(_: dict[str, Any] = Depends(require_superadmin)):
     return cleanup_stale_jobs(force_all_finished=True)

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Voice Bridge v2.1 — Ghi Âm Cuộc Họp Dài &amp; Lưu Ổ Cứng VPS</title>
+  <title>Voice Bridge v3.0 — Ghi Âm Cuộc Họp Dài (Việt / Anh)</title>
   <style>
     :root {
       --bg: #0b1020;
@@ -28,6 +28,31 @@
       padding: 18px 14px 48px;
     }
     .container { max-width: 1040px; margin: 0 auto; }
+
+    /* ===== AUTH VIEW ===== */
+    .auth-wrap {
+      max-width: 440px; margin: 48px auto; padding: 24px;
+      background: rgba(18, 26, 48, 0.94); border: 1px solid var(--border);
+      border-radius: 18px; backdrop-filter: blur(10px);
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.4);
+    }
+    .auth-head { text-align: center; margin-bottom: 18px; }
+    .auth-head .logo { margin: 0 auto 10px; }
+    .auth-form { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; }
+    .form-field { display: flex; flex-direction: column; gap: 5px; }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      color: #fff; border: none; padding: 10px 14px; border-radius: 10px;
+      font-weight: 700; font-size: 0.92rem; cursor: pointer;
+    }
+    .btn-primary:hover { filter: brightness(1.07); }
+    .auth-msg {
+      display: none; padding: 10px 12px; border-radius: 10px; font-size: 0.84rem; margin-top: 10px;
+    }
+    .auth-msg.show { display: block; }
+    .auth-msg.ok { background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.4); color: #bbf7d0; }
+    .auth-msg.err { background: rgba(244, 63, 94, 0.14); border: 1px solid rgba(244, 63, 94, 0.4); color: #fecdd3; }
+
     header {
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
       gap: 12px; margin-bottom: 16px;
@@ -39,14 +64,19 @@
       display: grid; place-items: center; font-size: 22px;
       box-shadow: 0 8px 24px rgba(56, 189, 248, 0.25);
     }
-    h1 { font-size: 1.28rem; font-weight: 700; }
+    h1 { font-size: 1.25rem; font-weight: 700; }
     .subtitle { color: var(--muted); font-size: 0.84rem; }
+    .header-right { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     .status-pill {
       display: inline-flex; align-items: center; gap: 8px;
       background: var(--panel); border: 1px solid var(--border);
       padding: 6px 12px; border-radius: 999px; font-size: 0.8rem; color: var(--muted);
     }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); }
+    .pill-alert {
+      background: var(--danger); color: #fff; font-size: 0.72rem; font-weight: 700;
+      padding: 1px 6px; border-radius: 999px; margin-left: 4px;
+    }
 
     .card {
       background: rgba(18, 26, 48, 0.92);
@@ -65,7 +95,7 @@
 
     label.field-label {
       display: block; font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.04em;
-      color: var(--muted); margin-bottom: 6px; font-weight: 600;
+      color: var(--muted); margin-bottom: 4px; font-weight: 600;
     }
     .segmented {
       display: flex; gap: 4px; background: var(--bg); padding: 4px; border-radius: 11px;
@@ -83,7 +113,7 @@
 
     .text-input {
       background: var(--panel); border: 1px solid var(--border); color: var(--text);
-      padding: 8px 11px; border-radius: 9px; font-size: 0.86rem; outline: none;
+      padding: 9px 11px; border-radius: 9px; font-size: 0.88rem; outline: none; width: 100%;
     }
     .text-input:focus { border-color: var(--accent); }
 
@@ -182,6 +212,10 @@
       text-decoration: none; display: inline-flex; align-items: center; gap: 4px;
     }
     .btn-sm:hover { border-color: var(--accent); }
+    .btn-success {
+      background: rgba(34, 197, 94, 0.16); border: 1px solid rgba(34, 197, 94, 0.45); color: #bbf7d0;
+    }
+    .btn-success:hover { background: rgba(34, 197, 94, 0.28); }
     .btn-danger {
       background: rgba(244, 63, 94, 0.14); border: 1px solid rgba(244, 63, 94, 0.4); color: #fecdd3;
     }
@@ -201,7 +235,7 @@
     .quota-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     .quota-controls input[type="number"] { width: 82px; text-align: center; }
 
-    .vault-list, .job-list { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+    .vault-list, .job-list, .user-list { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
     .vault-item {
       background: var(--bg); border: 1px solid var(--border); border-radius: 12px;
       padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; font-size: 0.84rem;
@@ -211,20 +245,104 @@
     }
     .vault-actions { display: flex; gap: 6px; flex-wrap: wrap; }
     audio.vault-player { width: 100%; height: 34px; border-radius: 8px; }
+    .hidden { display: none !important; }
+
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65);
+      display: grid; place-items: center; z-index: 999; padding: 16px;
+    }
+    .modal-box {
+      width: 100%; max-width: 400px; background: var(--panel);
+      border: 1px solid var(--border); border-radius: 16px; padding: 20px;
+      display: flex; flex-direction: column; gap: 12px;
+    }
   </style>
 </head>
 <body>
-  <div class="container">
+
+  <!-- ================= LOGIN / REGISTER VIEW ================= -->
+  <div id="authView" class="auth-wrap hidden">
+    <div class="auth-head">
+      <div class="logo">🎙️</div>
+      <h1>Voice Bridge</h1>
+      <div class="subtitle">Hệ thống ghi âm &amp; chuyển văn bản cuộc họp song ngữ Việt – Anh</div>
+    </div>
+
+    <div class="segmented" id="authTabs">
+      <button type="button" data-tab="login" class="active">🔐 Đăng nhập</button>
+      <button type="button" data-tab="register">✨ Tạo tài khoản</button>
+    </div>
+
+    <form id="loginForm" class="auth-form">
+      <div class="form-field">
+        <label class="field-label">Tên đăng nhập</label>
+        <input type="text" class="text-input" id="loginUser" placeholder="superadmin" autocomplete="username" required />
+      </div>
+      <div class="form-field">
+        <label class="field-label">Mật khẩu</label>
+        <input type="password" class="text-input" id="loginPass" placeholder="Nhập mật khẩu..." autocomplete="current-password" required />
+      </div>
+      <button type="submit" class="btn-primary">Đăng nhập</button>
+    </form>
+
+    <form id="registerForm" class="auth-form hidden">
+      <div class="form-field">
+        <label class="field-label">Họ và tên</label>
+        <input type="text" class="text-input" id="regName" placeholder="Ví dụ: Nguyễn Văn A" required />
+      </div>
+      <div class="form-field">
+        <label class="field-label">Tên đăng nhập (3–32 ký tự, không dấu)</label>
+        <input type="text" class="text-input" id="regUser" placeholder="nguyenvana" autocomplete="username" required />
+      </div>
+      <div class="form-field">
+        <label class="field-label">Mật khẩu (tối thiểu 6 ký tự)</label>
+        <input type="password" class="text-input" id="regPass" placeholder="Nhập mật khẩu..." autocomplete="new-password" required />
+      </div>
+      <div class="form-field">
+        <label class="field-label">Nhập lại mật khẩu</label>
+        <input type="password" class="text-input" id="regPass2" placeholder="Nhập lại mật khẩu..." autocomplete="new-password" required />
+      </div>
+      <div class="subtitle" style="font-size:0.78rem;">
+        ⚠️ Tài khoản mới tạo cần chờ <strong>Superadmin phê duyệt</strong> mới có thể đăng nhập.
+      </div>
+      <button type="submit" class="btn-primary">Gửi yêu cầu tạo tài khoản</button>
+    </form>
+
+    <div id="authMsg" class="auth-msg"></div>
+  </div>
+
+  <!-- ================= MAIN APP VIEW ================= -->
+  <div id="appView" class="container hidden">
     <header>
       <div class="brand">
         <div class="logo">🎙️</div>
         <div>
-          <h1>Voice Bridge v2.1 — Ghi Âm Cuộc Họp Dài &amp; Lưu Ổ Cứng VPS</h1>
-          <div class="subtitle">Xử lý cuốn chiếu từng đoạn → lưu thẳng xuống ổ cứng VPS (0 tốn RAM) • Tự xóa cuộc cũ khi vượt giới hạn</div>
+          <h1>Voice Bridge v3.0 — Ghi Âm Cuộc Họp Dài</h1>
+          <div class="subtitle">Xử lý cuốn chiếu từng đoạn → lưu thẳng ổ cứng VPS (0 tốn RAM) • Song ngữ Việt &amp; Anh</div>
         </div>
       </div>
-      <div class="status-pill"><span class="dot"></span><span id="healthText">Đang kiểm tra...</span></div>
+      <div class="header-right">
+        <div class="status-pill"><span class="dot"></span><span id="healthText">Đang tải...</span></div>
+        <div class="status-pill" id="userBadge">👤 ...</div>
+        <button type="button" class="btn-sm hidden" id="toggleAdminBtn">👑 Phê duyệt tài khoản <span id="pendingBadge" class="pill-alert hidden">0</span></button>
+        <button type="button" class="btn-sm" id="openChangePwBtn">🔑 Đổi MK</button>
+        <button type="button" class="btn-sm btn-danger" id="logoutBtn">🚪 Đăng xuất</button>
+      </div>
     </header>
+
+    <!-- SUPERADMIN USER APPROVAL PANEL -->
+    <div class="card hidden" id="adminCard">
+      <div class="lang-head">
+        <div>
+          <div class="lang-title">👑 Quản lý &amp; Phê duyệt tài khoản (Superadmin)</div>
+          <div class="subtitle">Tài khoản đăng ký mới sẽ ở trạng thái <strong>Chờ duyệt</strong> cho đến khi bạn bấm Phê duyệt.</div>
+        </div>
+        <button type="button" class="btn-sm" id="refreshUsersBtn">🔄 Làm mới danh sách</button>
+      </div>
+      <div class="user-list" id="userList">
+        <div class="subtitle">Đang tải danh sách tài khoản...</div>
+      </div>
+    </div>
 
     <div class="card">
       <div class="controls-grid">
@@ -257,7 +375,7 @@
       <div class="api-key-box" id="apiKeyBox">
         <label class="field-label" id="apiKeyLabel">API Key (lưu ngay trên trình duyệt)</label>
         <div class="api-key-row">
-          <input type="password" class="text-input" style="flex:1;" id="apiKeyInput" placeholder="Dán API Key vào đây..." autocomplete="off" />
+          <input type="password" class="text-input" style="flex:1;" id="apiKeyInput" placeholder="Dán API Key vào đây (để trống nếu dùng key sẵn trên VPS)..." autocomplete="off" />
           <button type="button" class="btn-sm" id="saveKeyBtn">Lưu Key</button>
         </div>
         <div class="hint" id="apiKeyHint"></div>
@@ -265,7 +383,7 @@
 
       <div class="recorder-area">
         <div class="mic-panel">
-          <input type="text" class="text-input" id="meetingTitleInput" style="width:100%; max-width:360px; text-align:center;" placeholder="Tên cuộc họp (để trống tự đặt theo ngày giờ)" />
+          <input type="text" class="text-input" id="meetingTitleInput" style="max-width:360px; text-align:center;" placeholder="Tên cuộc họp (để trống tự đặt theo ngày giờ)" />
           <button type="button" class="mic-btn" id="micBtn" title="Bấm để bắt đầu ghi âm cuộc họp">🎙️</button>
           <div class="timer" id="timer">00:00:00</div>
           <div class="subtitle" id="micStatus">
@@ -282,11 +400,6 @@
           <input type="file" id="fileInput" accept="audio/*,video/*" hidden />
         </div>
       </div>
-    </div>
-
-    <div class="banner warn" id="meetingTipBanner">
-      <span>💡 <strong>Mẹo họp 2 tiếng:</strong> Chế độ <em>Nội bộ VPS</em> miễn phí (~30–45 phút cho 2 tiếng). Muốn xong cả 2 tiếng trong <strong>~2 phút</strong>, dán <strong>Groq API Key miễn phí</strong> ở mục Groq API nhé.</span>
-      <button type="button" class="btn-sm" onclick="this.parentElement.classList.remove('show')">Đã hiểu</button>
     </div>
 
     <div class="banner info" id="progressBanner">
@@ -343,11 +456,11 @@
       <div class="lang-head">
         <div>
           <div class="lang-title">🗂️ Kho Lưu Trữ Ghi Âm Cuộc Họp trên Ổ Cứng VPS</div>
-          <div class="subtitle">Nén Opus 32kbps (~14.4 MB/giờ ≈ 30 MB cho 1 cuộc họp 2 tiếng → 3 cuộc ≈ 90–105 MB). Tự xóa cuộc cũ nhất khi vượt giới hạn.</div>
+          <div class="subtitle">Nén Opus 32kbps (~30 MB cho 1 cuộc họp 2 tiếng). Tự xóa cuộc cũ nhất khi vượt giới hạn.</div>
         </div>
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
           <button type="button" class="btn-sm" id="refreshVaultBtn">🔄 Làm mới</button>
-          <button type="button" class="btn-sm btn-danger" id="clearVaultBtn">🧹 Xóa toàn bộ kho ghi âm</button>
+          <button type="button" class="btn-sm btn-danger hidden" id="clearVaultBtn">🧹 Xóa toàn bộ kho ghi âm</button>
         </div>
       </div>
 
@@ -357,9 +470,9 @@
           <div class="progress-wrap" style="margin-top:6px;">
             <div class="progress-track"><div class="progress-fill" id="vaultFill"></div></div>
           </div>
-          <div class="subtitle" style="margin-top:4px;">Bộ nhớ tạm xử lý: <span id="tmpUsageText">0 MB</span> <button type="button" class="btn-sm" style="padding:2px 7px; font-size:0.72rem; margin-left:4px;" id="cleanupTmpBtn">Dọn tạm</button></div>
+          <div class="subtitle" style="margin-top:4px;">Bộ nhớ tạm xử lý: <span id="tmpUsageText">0 MB</span> <button type="button" class="btn-sm hidden" style="padding:2px 7px; font-size:0.72rem; margin-left:4px;" id="cleanupTmpBtn">Dọn tạm</button></div>
         </div>
-        <div class="quota-controls">
+        <div class="quota-controls hidden" id="quotaAdminControls">
           <label class="subtitle">Giới hạn (MB):</label>
           <input type="number" class="text-input" id="quotaMaxMb" min="30" max="50000" value="200" />
           <label class="subtitle">Tối đa (cuộc):</label>
@@ -373,7 +486,7 @@
       </div>
     </div>
 
-    <div class="card" id="jobsCard" style="display:none;">
+    <div class="card hidden" id="jobsCard">
       <div class="lang-head">
         <div class="lang-title">⚙️ Tiến trình xử lý file đang chạy trên VPS</div>
       </div>
@@ -381,13 +494,27 @@
     </div>
   </div>
 
+  <!-- CHANGE PASSWORD MODAL -->
+  <div id="pwModal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="lang-head">
+        <div class="lang-title">🔑 Đổi mật khẩu của tôi</div>
+        <button type="button" class="btn-sm" id="closePwModalBtn">✕</button>
+      </div>
+      <input type="password" class="text-input" id="oldPwInput" placeholder="Mật khẩu hiện tại" />
+      <input type="password" class="text-input" id="newPwInput" placeholder="Mật khẩu mới (tối thiểu 6 ký tự)" />
+      <div id="pwModalMsg" class="auth-msg"></div>
+      <button type="button" class="btn-primary" id="submitChangePwBtn">Lưu mật khẩu mới</button>
+    </div>
+  </div>
+
   <script>
-    let currentMode = localStorage.getItem('vb_mode') || 'local';
+    let currentUser = null;
+    let currentMode = localStorage.getItem('vb_mode') || 'groq';
     let currentLang = localStorage.getItem('vb_lang') || 'auto';
     let chunkSeconds = parseInt(localStorage.getItem('vb_chunk_sec') || '120', 10);
     let serverHasKey = { groq: false, gemini: false };
 
-    // Live rolling recording state (zero browser RAM accumulation)
     let isRecording = false;
     let activeStream = null;
     let activeRecorder = null;
@@ -402,10 +529,12 @@
     let finishPendingForId = null;
     let speechRec = null;
 
-    // Async file job state
     let activeJobId = null;
     let jobPollTimer = null;
 
+    const authView = document.getElementById('authView');
+    const appView = document.getElementById('appView');
+    const authMsg = document.getElementById('authMsg');
     const micBtn = document.getElementById('micBtn');
     const micStatus = document.getElementById('micStatus');
     const queueStatus = document.getElementById('queueStatus');
@@ -423,20 +552,239 @@
     const viOutput = document.getElementById('viOutput');
     const enOutput = document.getElementById('enOutput');
 
+    function showAuthMsg(text, ok) {
+      authMsg.textContent = text;
+      authMsg.className = 'auth-msg show ' + (ok ? 'ok' : 'err');
+    }
+    function clearAuthMsg() { authMsg.className = 'auth-msg'; }
+
+    document.querySelectorAll('#authTabs button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#authTabs button').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        clearAuthMsg();
+        const isLogin = btn.dataset.tab === 'login';
+        document.getElementById('loginForm').classList.toggle('hidden', !isLogin);
+        document.getElementById('registerForm').classList.toggle('hidden', isLogin);
+      });
+    });
+
+    document.getElementById('loginForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      clearAuthMsg();
+      try {
+        const resp = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username: document.getElementById('loginUser').value.trim(),
+            password: document.getElementById('loginPass').value
+          })
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || 'Đăng nhập thất bại');
+        document.getElementById('loginPass').value = '';
+        enterApp(data.user);
+      } catch (err) {
+        showAuthMsg(err.message, false);
+      }
+    });
+
+    document.getElementById('registerForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      clearAuthMsg();
+      const pw1 = document.getElementById('regPass').value;
+      const pw2 = document.getElementById('regPass2').value;
+      if (pw1 !== pw2) { showAuthMsg('Mật khẩu nhập lại không khớp.', false); return; }
+      try {
+        const resp = await fetch('/api/auth/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            full_name: document.getElementById('regName').value.trim(),
+            username: document.getElementById('regUser').value.trim(),
+            password: pw1
+          })
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || 'Đăng ký thất bại');
+        document.getElementById('registerForm').reset();
+        showAuthMsg('✅ ' + (data.message || 'Đăng ký thành công! Vui lòng chờ Superadmin phê duyệt.'), true);
+      } catch (err) {
+        showAuthMsg(err.message, false);
+      }
+    });
+
+    document.getElementById('logoutBtn').addEventListener('click', async () => {
+      await fetch('/api/auth/logout', { method: 'POST' });
+      currentUser = null;
+      appView.classList.add('hidden');
+      authView.classList.remove('hidden');
+    });
+
+    // Change password modal
+    const pwModal = document.getElementById('pwModal');
+    const pwModalMsg = document.getElementById('pwModalMsg');
+    document.getElementById('openChangePwBtn').addEventListener('click', () => {
+      pwModalMsg.className = 'auth-msg';
+      document.getElementById('oldPwInput').value = '';
+      document.getElementById('newPwInput').value = '';
+      pwModal.classList.remove('hidden');
+    });
+    document.getElementById('closePwModalBtn').addEventListener('click', () => pwModal.classList.add('hidden'));
+    document.getElementById('submitChangePwBtn').addEventListener('click', async () => {
+      pwModalMsg.className = 'auth-msg';
+      try {
+        const r = await fetch('/api/auth/change-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            old_password: document.getElementById('oldPwInput').value,
+            new_password: document.getElementById('newPwInput').value
+          })
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.detail || 'Đổi mật khẩu thất bại');
+        pwModalMsg.textContent = '✅ Đổi mật khẩu thành công!';
+        pwModalMsg.className = 'auth-msg show ok';
+        setTimeout(() => pwModal.classList.add('hidden'), 1200);
+      } catch (err) {
+        pwModalMsg.textContent = err.message;
+        pwModalMsg.className = 'auth-msg show err';
+      }
+    });
+
+    // Superadmin user management
+    document.getElementById('toggleAdminBtn').addEventListener('click', () => {
+      const card = document.getElementById('adminCard');
+      card.classList.toggle('hidden');
+      if (!card.classList.contains('hidden')) refreshUsers();
+    });
+    document.getElementById('refreshUsersBtn').addEventListener('click', refreshUsers);
+
+    async function refreshUsers() {
+      if (!currentUser || currentUser.role !== 'superadmin') return;
+      try {
+        const r = await fetch('/api/admin/users');
+        if (!r.ok) return;
+        const data = await r.json();
+        const badge = document.getElementById('pendingBadge');
+        if (data.pending_count > 0) {
+          badge.textContent = String(data.pending_count);
+          badge.classList.remove('hidden');
+        } else {
+          badge.classList.add('hidden');
+        }
+
+        const statusLabels = {
+          pending: '⏳ Chờ phê duyệt',
+          approved: '✅ Đã duyệt',
+          rejected: '❌ Đã từ chối',
+          disabled: '🔒 Đã khóa'
+        };
+        document.getElementById('userList').innerHTML = (data.users || []).map(u => {
+          const isSA = u.role === 'superadmin';
+          const dt = u.created_at ? new Date(u.created_at * 1000).toLocaleString('vi-VN') : '';
+          let btns = '';
+          if (!isSA) {
+            if (u.status !== 'approved') {
+              btns += `<button type="button" class="btn-sm btn-success" onclick="adminUserAction(${u.id}, 'approve')">✅ Phê duyệt</button>`;
+            }
+            if (u.status === 'pending') {
+              btns += `<button type="button" class="btn-sm btn-danger" onclick="adminUserAction(${u.id}, 'reject')">❌ Từ chối</button>`;
+            }
+            if (u.status === 'approved') {
+              btns += `<button type="button" class="btn-sm btn-danger" onclick="adminUserAction(${u.id}, 'disable')">🔒 Khóa</button>`;
+            }
+            btns += `<button type="button" class="btn-sm" onclick="adminResetPw(${u.id}, '${escapeHtml(u.username)}')">🔑 Đặt lại MK</button>`;
+            btns += `<button type="button" class="btn-sm btn-danger" onclick="adminDeleteUser(${u.id}, '${escapeHtml(u.username)}')">🗑️ Xóa</button>`;
+          }
+          return `
+            <div class="vault-item">
+              <div class="vault-top">
+                <div>
+                  <strong>${isSA ? '👑 ' : '👤 '}${escapeHtml(u.full_name)}</strong>
+                  <span class="subtitle">(@${escapeHtml(u.username)})</span>
+                  <div class="subtitle">${statusLabels[u.status] || u.status} · Vai trò: ${u.role} · Tạo lúc: ${dt}</div>
+                </div>
+                <div class="vault-actions">${btns || '<span class="badge">Superadmin hệ thống</span>'}</div>
+              </div>
+            </div>
+          `;
+        }).join('');
+      } catch (_) {}
+    }
+
+    async function adminUserAction(id, action) {
+      await fetch(`/api/admin/users/${id}/${action}`, { method: 'POST' });
+      refreshUsers();
+    }
+
+    async function adminResetPw(id, uname) {
+      const pw = prompt(`Nhập mật khẩu mới (tối thiểu 6 ký tự) cho tài khoản "${uname}":`);
+      if (!pw) return;
+      const r = await fetch(`/api/admin/users/${id}/reset-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ new_password: pw })
+      });
+      const d = await r.json();
+      alert(r.ok ? '✅ Đã đặt lại mật khẩu thành công!' : ('⚠️ ' + (d.detail || 'Lỗi')));
+    }
+
+    async function adminDeleteUser(id, uname) {
+      if (!confirm(`Xóa vĩnh viễn tài khoản "${uname}"?`)) return;
+      await fetch(`/api/admin/users/${id}`, { method: 'DELETE' });
+      refreshUsers();
+    }
+
+    function enterApp(user) {
+      currentUser = user;
+      authView.classList.add('hidden');
+      appView.classList.remove('hidden');
+
+      const isSA = user.role === 'superadmin';
+      document.getElementById('userBadge').textContent = (isSA ? '👑 ' : '👤 ') + user.full_name + ` (${user.username})`;
+      document.getElementById('toggleAdminBtn').classList.toggle('hidden', !isSA);
+      document.getElementById('quotaAdminControls').classList.toggle('hidden', !isSA);
+      document.getElementById('clearVaultBtn').classList.toggle('hidden', !isSA);
+      document.getElementById('cleanupTmpBtn').classList.toggle('hidden', !isSA);
+      document.getElementById('adminCard').classList.add('hidden');
+
+      updateControlsUI();
+      restoreSavedTranscript();
+      checkStatus();
+      refreshVault();
+      refreshJobs();
+      if (isSA) refreshUsers();
+    }
+
+    async function bootstrapAuth() {
+      try {
+        const r = await fetch('/api/auth/me');
+        if (r.ok) {
+          const d = await r.json();
+          enterApp(d.user);
+          return;
+        }
+      } catch (_) {}
+      appView.classList.add('hidden');
+      authView.classList.remove('hidden');
+    }
+
+    // ================= CORE VOICE BRIDGE LOGIC =================
     function fmtClock(sec) {
       const h = String(Math.floor(sec / 3600)).padStart(2, '0');
       const m = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
       const s = String(Math.floor(sec % 60)).padStart(2, '0');
       return `${h}:${m}:${s}`;
     }
-
     function fmtShort(sec) {
       const h = Math.floor(sec / 3600);
       const m = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
       const s = String(Math.floor(sec % 60)).padStart(2, '0');
       return h > 0 ? `${String(h).padStart(2,'0')}:${m}:${s}` : `${m}:${s}`;
     }
-
     function getApiKey() {
       if (currentMode === 'local') return '';
       return (apiKeyInput.value.trim() || localStorage.getItem('vb_key_' + currentMode) || '');
@@ -454,22 +802,20 @@
       );
       if (currentMode === 'local') {
         apiKeyBox.classList.remove('show');
-        document.getElementById('meetingTipBanner').classList.add('show');
       } else {
         apiKeyBox.classList.add('show');
-        document.getElementById('meetingTipBanner').classList.remove('show');
         apiKeyInput.value = localStorage.getItem('vb_key_' + currentMode) || '';
         const hasSrv = Boolean(serverHasKey[currentMode]);
         if (currentMode === 'groq') {
           apiKeyLabel.textContent = hasSrv
             ? '✅ VPS đã cấu hình sẵn Groq API Key (dùng ngay không cần dán — hoặc nhập key khác để ghi đè)'
             : 'Groq API Key (Rất khuyên dùng cho họp 2 tiếng — miễn phí, cực nhanh)';
-          apiKeyHint.innerHTML = 'Lấy key miễn phí tại <a href="https://console.groq.com/keys" target="_blank">console.groq.com/keys</a>. Key nhập ở đây chỉ lưu trên trình duyệt của bạn.';
+          apiKeyHint.innerHTML = 'Lấy key miễn phí tại <a href="https://console.groq.com/keys" target="_blank">console.groq.com/keys</a>.';
         } else {
           apiKeyLabel.textContent = hasSrv
             ? '✅ VPS đã cấu hình sẵn Gemini API Key (dùng ngay không cần dán — hoặc nhập key khác để ghi đè)'
             : 'Google Gemini API Key (Dịch song ngữ Việt–Anh mượt nhất)';
-          apiKeyHint.innerHTML = 'Lấy key tại <a href="https://aistudio.google.com/apikey" target="_blank">aistudio.google.com/apikey</a>. Key nhập ở đây chỉ lưu trên trình duyệt của bạn.';
+          apiKeyHint.innerHTML = 'Lấy key tại <a href="https://aistudio.google.com/apikey" target="_blank">aistudio.google.com/apikey</a>.';
         }
       }
     }
@@ -496,12 +842,8 @@
       setTimeout(() => btn.textContent = 'Lưu Key', 1300);
     });
 
-    function showError(msg) {
-      errorBanner.textContent = '⚠️ ' + msg;
-      errorBanner.classList.add('show');
-    }
+    function showError(msg) { errorBanner.textContent = '⚠️ ' + msg; errorBanner.classList.add('show'); }
     function hideError() { errorBanner.classList.remove('show'); }
-
     function showProgress(text, pct, actionsHtml = '') {
       progressText.textContent = text;
       progressFill.style.width = Math.max(0, Math.min(100, pct)) + '%';
@@ -515,18 +857,15 @@
       localStorage.setItem('vb_live_en', enOutput.value);
       localStorage.setItem('vb_live_count', String(liveSegmentCount));
     }
-
     function restoreSavedTranscript() {
       viOutput.value = localStorage.getItem('vb_live_vi') || '';
       enOutput.value = localStorage.getItem('vb_live_en') || '';
       liveSegmentCount = parseInt(localStorage.getItem('vb_live_count') || '0', 10);
       document.getElementById('metaSegments').textContent = `${liveSegmentCount} đoạn đã xử lý`;
     }
-
     viOutput.addEventListener('input', persistCurrentTranscript);
     enOutput.addEventListener('input', persistCurrentTranscript);
 
-    // ===== LIVE ROLLING RECORDING -> SAVES DIRECTLY TO VPS DISK PER CHUNK (ZERO RAM BUILDUP) =====
     async function acquireWakeLock() {
       try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch (_) {}
     }
@@ -588,7 +927,7 @@
         await fetch(`/api/recordings/${recId}/finish`, { method: 'POST' });
         queueStatus.textContent = '✅ Đã ghép & lưu hoàn chỉnh file ghi âm cuộc họp trên VPS!';
         refreshVault();
-        checkHealth();
+        checkStatus();
       } catch (err) {
         showError('Lỗi ghép file ghi âm trên VPS: ' + err.message);
       }
@@ -645,7 +984,6 @@
           showError(`Đoạn ${item.label} lỗi sau 3 lần thử: ${err.message}`);
         }
       } finally {
-        // Drop blob from browser RAM immediately — file is safely persisted on VPS disk!
         item.blob = null;
         isProcessingQueue = false;
         updateQueueBadge();
@@ -697,8 +1035,6 @@
         }
         try {
           activeStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-
-          // Create persistent meeting folder on VPS disk before recording starts
           const startFd = new FormData();
           startFd.append('title', document.getElementById('meetingTitleInput').value.trim());
           startFd.append('mode', currentMode);
@@ -715,15 +1051,12 @@
           startNewChunkRecorder();
           refreshVault();
 
-          clockTimer = setInterval(() => {
-            totalRecordSec++;
-            timerEl.textContent = fmtClock(totalRecordSec);
-          }, 1000);
+          clockTimer = setInterval(() => { totalRecordSec++; timerEl.textContent = fmtClock(totalRecordSec); }, 1000);
           rollTimer = setInterval(rotateChunkRecorder, chunkSeconds * 1000);
 
           micBtn.classList.add('recording');
           micBtn.textContent = '⏹️';
-          micStatus.innerHTML = `🔴 <strong>Đang ghi âm "${escapeHtml(sData.title)}"</strong> — tự lưu từng đoạn ${chunkSeconds / 60} phút xuống ổ cứng VPS (0 giữ trong RAM).`;
+          micStatus.innerHTML = `🔴 <strong>Đang ghi âm "${escapeHtml(sData.title)}"</strong> — tự lưu từng đoạn ${chunkSeconds / 60} phút xuống ổ cứng VPS.`;
           startLivePreview();
         } catch (err) {
           if (activeStream) { activeStream.getTracks().forEach(t => t.stop()); activeStream = null; }
@@ -741,20 +1074,14 @@
 
         const lastRec = activeRecorder;
         activeRecorder = null;
-        if (lastRec && lastRec.state !== 'inactive') {
-          try { lastRec.stop(); } catch (_) {}
-        }
-        if (activeStream) {
-          activeStream.getTracks().forEach(t => t.stop());
-          activeStream = null;
-        }
+        if (lastRec && lastRec.state !== 'inactive') { try { lastRec.stop(); } catch (_) {} }
+        if (activeStream) { activeStream.getTracks().forEach(t => t.stop()); activeStream = null; }
         micBtn.classList.remove('recording');
         micBtn.textContent = '🎙️';
         micStatus.innerHTML = 'Mỗi đoạn gửi lên sẽ <strong>lưu thẳng xuống ổ cứng VPS (nén ~30 MB/2 tiếng)</strong> và xả RAM trình duyệt ngay lập tức.';
       }
     });
 
-    // ===== CHUNKED LARGE FILE UPLOAD =====
     async function uploadLargeMeetingFile(file) {
       hideError();
       if (file.size > 350 * 1024 * 1024) { showError('File vượt quá giới hạn 350 MB.'); return; }
@@ -793,7 +1120,6 @@
         const headers = {};
         const key = getApiKey();
         if (key) headers['X-Api-Key'] = key;
-
         const startResp = await fetch(`/api/jobs/${jobId}/start`, { method: 'POST', headers });
         const startData = await startResp.json();
         if (!startResp.ok) throw new Error(startData.detail || 'Không bắt đầu được xử lý');
@@ -832,18 +1158,12 @@
         persistCurrentTranscript();
 
         if (job.status === 'splitting') {
-          showProgress(
-            `Đang cắt "${job.filename}" thành đoạn ${job.segment_sec / 60} phút & nén bản lưu gọn...`,
-            8,
-            `<button type="button" class="btn-sm btn-danger" onclick="cancelJob('${job.id}')">⏹️ Hủy</button>`
-          );
+          showProgress(`Đang cắt "${job.filename}" thành đoạn ${job.segment_sec / 60} phút...`, 8,
+            `<button type="button" class="btn-sm btn-danger" onclick="cancelJob('${job.id}')">⏹️ Hủy</button>`);
         } else if (job.status === 'processing') {
           const pct = job.total_chunks ? Math.round((job.completed_chunks / job.total_chunks) * 100) : 10;
-          showProgress(
-            `Đang xử lý "${job.filename}": đoạn ${job.completed_chunks}/${job.total_chunks} (${pct}%) — ${job.elapsed_sec}s`,
-            pct,
-            `<button type="button" class="btn-sm btn-danger" onclick="cancelJob('${job.id}')">⏹️ Hủy</button>`
-          );
+          showProgress(`Đang xử lý "${job.filename}": đoạn ${job.completed_chunks}/${job.total_chunks} (${pct}%) — ${job.elapsed_sec}s`, pct,
+            `<button type="button" class="btn-sm btn-danger" onclick="cancelJob('${job.id}')">⏹️ Hủy</button>`);
         } else {
           clearInterval(jobPollTimer);
           jobPollTimer = null;
@@ -851,7 +1171,7 @@
           if (job.status === 'failed') showError(`Xử lý file thất bại: ${job.error}`);
           refreshJobs();
           refreshVault();
-          checkHealth();
+          checkStatus();
         }
       } catch (_) {}
     }
@@ -865,12 +1185,13 @@
     async function refreshJobs() {
       try {
         const resp = await fetch('/api/jobs');
+        if (!resp.ok) return;
         const data = await resp.json();
         document.getElementById('tmpUsageText').textContent = `${data.storage_used_mb} MB`;
         const active = (data.jobs || []).filter(j => ['uploading', 'splitting', 'processing'].includes(j.status));
         const card = document.getElementById('jobsCard');
-        if (!active.length) { card.style.display = 'none'; return; }
-        card.style.display = 'block';
+        card.classList.toggle('hidden', !active.length);
+        if (!active.length) return;
         document.getElementById('jobList').innerHTML = active.map(j => `
           <div class="vault-item">
             <div class="vault-top">
@@ -885,10 +1206,10 @@
       } catch (_) {}
     }
 
-    // ===== VPS PERSISTENT RECORDINGS VAULT =====
     async function refreshVault() {
       try {
         const resp = await fetch('/api/recordings');
+        if (!resp.ok) return;
         const data = await resp.json();
         document.getElementById('vaultUsageText').textContent = `${data.vault_used_mb} MB / ${data.vault_max_mb} MB`;
         document.getElementById('vaultCountText').textContent = `${data.vault_count} / ${data.vault_max_meetings} cuộc họp`;
@@ -948,7 +1269,7 @@
     async function deleteRecording(recId) {
       await fetch(`/api/recordings/${recId}`, { method: 'DELETE' });
       refreshVault();
-      checkHealth();
+      checkStatus();
     }
 
     document.getElementById('saveQuotaBtn').addEventListener('click', async () => {
@@ -975,19 +1296,20 @@
       if (!confirm('Xóa toàn bộ file ghi âm cuộc họp đã hoàn tất trên ổ cứng VPS?')) return;
       await fetch('/api/recordings', { method: 'DELETE' });
       refreshVault();
-      checkHealth();
+      checkStatus();
     });
 
     document.getElementById('cleanupTmpBtn').addEventListener('click', async () => {
       await fetch('/api/storage/cleanup', { method: 'DELETE' });
       refreshJobs();
-      checkHealth();
+      checkStatus();
     });
 
     document.getElementById('refreshVaultBtn').addEventListener('click', () => {
       refreshVault();
       refreshJobs();
-      checkHealth();
+      checkStatus();
+      if (currentUser && currentUser.role === 'superadmin') refreshUsers();
     });
 
     document.getElementById('exportLocalBtn').addEventListener('click', () => {
@@ -1050,25 +1372,29 @@
       return (s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     }
 
-    async function checkHealth() {
+    async function checkStatus() {
       try {
-        const r = await fetch('/api/health');
+        const r = await fetch('/api/status');
+        if (r.status === 401) { bootstrapAuth(); return; }
         const d = await r.json();
         document.getElementById('healthText').textContent = `v${d.version} · Whisper ${d.local_model}`;
         document.getElementById('tmpUsageText').textContent = `${d.storage_used_mb} MB`;
         serverHasKey.groq = Boolean(d.server_has_groq_key);
         serverHasKey.gemini = Boolean(d.server_has_gemini_key);
+        const badge = document.getElementById('pendingBadge');
+        if (d.pending_users > 0) {
+          badge.textContent = String(d.pending_users);
+          badge.classList.remove('hidden');
+        } else {
+          badge.classList.add('hidden');
+        }
         updateControlsUI();
       } catch {
         document.getElementById('healthText').textContent = 'Mất kết nối API';
       }
     }
 
-    updateControlsUI();
-    restoreSavedTranscript();
-    checkHealth();
-    refreshVault();
-    refreshJobs();
+    bootstrapAuth();
   </script>
 </body>
 </html>

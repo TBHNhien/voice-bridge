@@ -15,6 +15,9 @@ services:
       - RECORDINGS_ROOT=/data/recordings
       - DEFAULT_ARCHIVE_MAX_MB=${DEFAULT_ARCHIVE_MAX_MB:-200}
       - DEFAULT_ARCHIVE_MAX_MEETINGS=${DEFAULT_ARCHIVE_MAX_MEETINGS:-3}
+      - SUPERADMIN_USERNAME=${SUPERADMIN_USERNAME:-superadmin}
+      - SUPERADMIN_PASSWORD=${SUPERADMIN_PASSWORD:-}
+      - SUPERADMIN_NAME=${SUPERADMIN_NAME:-Super Admin}
     volumes:
       - voice_bridge_models:/root/.cache/huggingface
       - voice_bridge_recordings:/data/recordings
