@@ -9,12 +9,13 @@ import threading
 import time
 import urllib.parse
 import uuid
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Literal, Optional
 
 import httpx
 from deep_translator import GoogleTranslator
-from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -27,17 +28,27 @@ WHISPER_CPU_THREADS = int(os.getenv("WHISPER_CPU_THREADS", "2"))
 DEFAULT_GROQ_KEY = os.getenv("GROQ_API_KEY", "").strip()
 DEFAULT_GEMINI_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 
-MAX_SINGLE_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB for single-shot /api/transcribe
-MAX_PART_BYTES = 25 * 1024 * 1024  # 25 MB per upload slice (safe under Cloudflare 100 MB cap)
-MAX_JOB_TOTAL_BYTES = 350 * 1024 * 1024  # 350 MB total file size (~2-3+ hours audio/video)
-DEFAULT_SEGMENT_SECONDS = 180  # 3-minute chunks for long files
+MAX_SINGLE_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB per live rolling chunk
+MAX_PART_BYTES = 25 * 1024 * 1024  # 25 MB per file upload slice
+MAX_JOB_TOTAL_BYTES = 350 * 1024 * 1024  # 350 MB max uploaded meeting file
+DEFAULT_SEGMENT_SECONDS = 120
 AUTO_CLEANUP_HOURS = float(os.getenv("AUTO_CLEANUP_HOURS", "24"))
-MAX_STORAGE_MB = float(os.getenv("MAX_STORAGE_MB", "1024"))
+MAX_TMP_STORAGE_MB = float(os.getenv("MAX_STORAGE_MB", "1024"))
+
+DEFAULT_ARCHIVE_MAX_MB = float(os.getenv("DEFAULT_ARCHIVE_MAX_MB", "200"))
+DEFAULT_ARCHIVE_MAX_MEETINGS = int(os.getenv("DEFAULT_ARCHIVE_MAX_MEETINGS", "3"))
+ARCHIVE_AUDIO_BITRATE = os.getenv("ARCHIVE_AUDIO_BITRATE", "32k")  # ~14.4 MB/hr -> ~29 MB per 2h meeting
 
 JOBS_ROOT = Path(os.getenv("JOBS_ROOT", "/tmp/vb_jobs"))
 JOBS_ROOT.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="Voice Bridge v2 — Long Meeting Speech to Text (VI / EN)", version="2.0.0")
+RECORDINGS_ROOT = Path(os.getenv("RECORDINGS_ROOT", "/data/recordings"))
+RECORDINGS_ROOT.mkdir(parents=True, exist_ok=True)
+SETTINGS_FILE = RECORDINGS_ROOT / "_settings.json"
+
+VN_TZ = timezone(timedelta(hours=7))
+
+app = FastAPI(title="Voice Bridge v2.1 — Long Meeting Recorder & Vault (VI / EN)", version="2.1.0")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 _whisper_lock = threading.Lock()
@@ -46,6 +57,8 @@ _whisper_loaded = False
 
 _jobs_lock = threading.Lock()
 _jobs: dict[str, dict[str, Any]] = {}
+
+_rec_lock = threading.Lock()
 
 
 def get_whisper_model():
@@ -87,6 +100,249 @@ def get_dir_size_bytes(path: Path) -> int:
                 pass
     return total
 
+
+# ================= VPS PERSISTENT RECORDINGS VAULT & QUOTA =================
+
+def load_vault_settings() -> dict[str, Any]:
+    defaults = {
+        "max_mb": DEFAULT_ARCHIVE_MAX_MB,
+        "max_meetings": DEFAULT_ARCHIVE_MAX_MEETINGS,
+        "auto_save_live": True,
+        "auto_save_uploads": True,
+    }
+    if not SETTINGS_FILE.exists():
+        return defaults
+    try:
+        data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        return {
+            "max_mb": max(30.0, min(50000.0, float(data.get("max_mb", defaults["max_mb"])))),
+            "max_meetings": max(1, min(200, int(data.get("max_meetings", defaults["max_meetings"])))),
+            "auto_save_live": bool(data.get("auto_save_live", True)),
+            "auto_save_uploads": bool(data.get("auto_save_uploads", True)),
+        }
+    except Exception:
+        return defaults
+
+
+def save_vault_settings(new_cfg: dict[str, Any]) -> dict[str, Any]:
+    cur = load_vault_settings()
+    if "max_mb" in new_cfg:
+        cur["max_mb"] = max(30.0, min(50000.0, float(new_cfg["max_mb"])))
+    if "max_meetings" in new_cfg:
+        cur["max_meetings"] = max(1, min(200, int(new_cfg["max_meetings"])))
+    if "auto_save_live" in new_cfg:
+        cur["auto_save_live"] = bool(new_cfg["auto_save_live"])
+    if "auto_save_uploads" in new_cfg:
+        cur["auto_save_uploads"] = bool(new_cfg["auto_save_uploads"])
+    SETTINGS_FILE.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+    enforce_vault_quota()
+    return cur
+
+
+def _recording_dir(rec_id: str) -> Path:
+    safe_id = "".join(c for c in rec_id if c.isalnum() or c in ("-", "_"))
+    if not safe_id:
+        raise HTTPException(status_code=400, detail="Mã cuộc họp không hợp lệ.")
+    return RECORDINGS_ROOT / safe_id
+
+
+def _load_recording_meta(rec_dir: Path) -> Optional[dict[str, Any]]:
+    meta_file = rec_dir / "meta.json"
+    if not meta_file.exists():
+        return None
+    try:
+        meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        meta["size_bytes"] = get_dir_size_bytes(rec_dir)
+        meta["size_mb"] = round(meta["size_bytes"] / (1024 * 1024), 2)
+        meta["has_merged_audio"] = (rec_dir / "meeting.ogg").exists()
+        meta["chunk_count"] = len(list((rec_dir / "chunks").glob("chunk_*.ogg"))) if (rec_dir / "chunks").exists() else 0
+        return meta
+    except Exception:
+        return None
+
+
+def _save_recording_meta(rec_dir: Path, meta: dict[str, Any]) -> None:
+    rec_dir.mkdir(parents=True, exist_ok=True)
+    # Strip computed fields before saving
+    clean = {k: v for k, v in meta.items() if k not in ("size_bytes", "size_mb", "has_merged_audio", "chunk_count")}
+    (rec_dir / "meta.json").write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def list_all_recordings() -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    if not RECORDINGS_ROOT.exists():
+        return items
+    for child in RECORDINGS_ROOT.iterdir():
+        if child.is_dir() and not child.name.startswith("_"):
+            meta = _load_recording_meta(child)
+            if meta:
+                items.append(meta)
+    items.sort(key=lambda m: m.get("created_at", 0), reverse=True)
+    return items
+
+
+def enforce_vault_quota(protect_id: Optional[str] = None) -> int:
+    """Auto-evict oldest finished recordings when exceeding max_meetings or max_mb."""
+    cfg = load_vault_settings()
+    max_bytes = int(cfg["max_mb"] * 1024 * 1024)
+    max_meetings = int(cfg["max_meetings"])
+    evicted = 0
+
+    with _rec_lock:
+        while True:
+            recs = list_all_recordings()
+            total_bytes = sum(r["size_bytes"] for r in recs)
+            evictable = [
+                r for r in recs
+                if r["id"] != protect_id and r.get("status") != "recording"
+            ]
+            if not evictable:
+                break
+            over_count = len(recs) > max_meetings
+            over_size = total_bytes > max_bytes
+            if not over_count and not over_size:
+                break
+            oldest = min(evictable, key=lambda r: r.get("created_at", 0))
+            shutil.rmtree(RECORDINGS_ROOT / oldest["id"], ignore_errors=True)
+            evicted += 1
+    return evicted
+
+
+def encode_to_opus_ogg(input_path: str, output_ogg: str) -> None:
+    """Compress audio to crisp mono Opus 32kbps (~14.4 MB/hour, ~29 MB per 2h meeting)."""
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        input_path,
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        "24000",
+        "-c:a",
+        "libopus",
+        "-b:a",
+        ARCHIVE_AUDIO_BITRATE,
+        "-vbr",
+        "on",
+        "-application",
+        "voip",
+        output_ogg,
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffmpeg opus encode error: {proc.stderr[-300:]}")
+
+
+def merge_recording_chunks(rec_dir: Path) -> Optional[Path]:
+    """Losslessly concatenate chunk_*.ogg into meeting.ogg via ffmpeg concat demuxer (<0.5s)."""
+    merged = rec_dir / "meeting.ogg"
+    chunks_dir = rec_dir / "chunks"
+    if not chunks_dir.exists():
+        return merged if merged.exists() else None
+    chunk_files = sorted(chunks_dir.glob("chunk_*.ogg"))
+    if not chunk_files:
+        return merged if merged.exists() else None
+
+    if len(chunk_files) == 1:
+        shutil.copy2(chunk_files[0], merged)
+        return merged
+
+    concat_list = rec_dir / "concat.txt"
+    lines = [f"file '{p.resolve().as_posix()}'" for p in chunk_files]
+    concat_list.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            str(concat_list),
+            "-c",
+            "copy",
+            str(merged),
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        if proc.returncode != 0:
+            # Fallback: re-encode concat if headers differ
+            cmd2 = [
+                "ffmpeg",
+                "-y",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                str(concat_list),
+                "-c:a",
+                "libopus",
+                "-b:a",
+                ARCHIVE_AUDIO_BITRATE,
+                str(merged),
+            ]
+            proc2 = subprocess.run(cmd2, capture_output=True, text=True, timeout=300)
+            if proc2.returncode != 0:
+                raise RuntimeError(f"ffmpeg merge failed: {proc2.stderr[-300:]}")
+    finally:
+        if concat_list.exists():
+            try:
+                concat_list.unlink()
+            except OSError:
+                pass
+    return merged if merged.exists() else None
+
+
+def append_chunk_to_recording(
+    rec_id: str,
+    input_audio_path: str,
+    label: str,
+    vi_text: str,
+    en_text: str,
+    duration_sec: float,
+    engine: str,
+    detected_language: str,
+) -> None:
+    rec_dir = _recording_dir(rec_id)
+    if not (rec_dir / "meta.json").exists():
+        return
+    chunks_dir = rec_dir / "chunks"
+    chunks_dir.mkdir(parents=True, exist_ok=True)
+
+    with _rec_lock:
+        meta = _load_recording_meta(rec_dir)
+        if not meta:
+            return
+        idx = len(meta.get("segments", [])) + 1
+    out_ogg = chunks_dir / f"chunk_{idx:04d}.ogg"
+    encode_to_opus_ogg(input_audio_path, str(out_ogg))
+
+    with _rec_lock:
+        meta = _load_recording_meta(rec_dir)
+        if not meta:
+            return
+        meta.setdefault("segments", []).append(
+            {
+                "index": idx,
+                "label": label,
+                "detected_language": detected_language,
+                "vi": vi_text,
+                "en": en_text,
+                "duration_sec": round(duration_sec, 2),
+            }
+        )
+        meta["duration_sec"] = round(float(meta.get("duration_sec", 0.0)) + float(duration_sec or 0.0), 2)
+        meta["engine"] = engine or meta.get("engine", "")
+        meta["updated_at"] = time.time()
+        _save_recording_meta(rec_dir, meta)
+
+    enforce_vault_quota(protect_id=rec_id)
+
+
+# ================= AUDIO CONVERSION & TRANSLATION =================
 
 def convert_to_wav_16k(input_path: str, output_path: str) -> None:
     cmd = [
@@ -215,7 +471,6 @@ def translate_text(text: str, source: str, target: str) -> str:
     if source == target:
         return cleaned
 
-    # Tier 1: MyMemory API
     try:
         res = _translate_mymemory(cleaned, source, target)
         if res:
@@ -223,7 +478,6 @@ def translate_text(text: str, source: str, target: str) -> str:
     except Exception:
         pass
 
-    # Tier 2: Lingva public mirrors (useful if MyMemory daily quota is hit)
     try:
         res = _translate_lingva(cleaned, source, target)
         if res:
@@ -231,7 +485,6 @@ def translate_text(text: str, source: str, target: str) -> str:
     except Exception:
         pass
 
-    # Tier 3: GoogleTranslator fallback
     try:
         translated_parts = [
             GoogleTranslator(source=source, target=target).translate(chunk) or chunk
@@ -483,6 +736,8 @@ async def process_wav_by_mode(wav_path: str, mode: str, source_lang: str, api_ke
     return await asyncio.to_thread(transcribe_local, wav_path, source_lang)
 
 
+# ================= TEMP JOB CLEANUP =================
+
 def _delete_job_files(job_id: str) -> None:
     job_dir = JOBS_ROOT / job_id
     if job_dir.exists():
@@ -506,7 +761,6 @@ def cleanup_stale_jobs(force_all_finished: bool = False) -> dict:
             _delete_job_files(jid)
             removed_jobs += 1
 
-        # Remove orphan directories on disk not tracked in memory
         active_ids = set(_jobs.keys())
         if JOBS_ROOT.exists():
             for child in JOBS_ROOT.iterdir():
@@ -514,8 +768,7 @@ def cleanup_stale_jobs(force_all_finished: bool = False) -> dict:
                     shutil.rmtree(child, ignore_errors=True)
                     removed_jobs += 1
 
-        # Enforce MAX_STORAGE_MB cap by evicting oldest completed jobs
-        while get_dir_size_bytes(JOBS_ROOT) > MAX_STORAGE_MB * 1024 * 1024:
+        while get_dir_size_bytes(JOBS_ROOT) > MAX_TMP_STORAGE_MB * 1024 * 1024:
             done_jobs = [j for j in _jobs.values() if j["status"] in ("completed", "failed", "cancelled")]
             if not done_jobs:
                 break
@@ -527,7 +780,7 @@ def cleanup_stale_jobs(force_all_finished: bool = False) -> dict:
     return {
         "removed": removed_jobs,
         "used_mb": round(get_dir_size_bytes(JOBS_ROOT) / (1024 * 1024), 2),
-        "max_mb": MAX_STORAGE_MB,
+        "max_mb": MAX_TMP_STORAGE_MB,
     }
 
 
@@ -536,19 +789,22 @@ async def _periodic_cleanup_loop():
         await asyncio.sleep(600)
         try:
             cleanup_stale_jobs(force_all_finished=False)
+            enforce_vault_quota()
         except Exception:
             pass
 
 
 @app.on_event("startup")
 async def on_startup():
-    # Wipe leftover temp folders from prior container runs
     if JOBS_ROOT.exists():
         for child in JOBS_ROOT.iterdir():
             if child.is_dir():
                 shutil.rmtree(child, ignore_errors=True)
+    enforce_vault_quota()
     asyncio.create_task(_periodic_cleanup_loop())
 
+
+# ================= ASYNC LARGE-FILE WORKER =================
 
 async def _run_job_worker(job_id: str, api_key: str):
     with _jobs_lock:
@@ -562,8 +818,11 @@ async def _run_job_worker(job_id: str, api_key: str):
         mode = job["mode"]
         source_lang = job["source_lang"]
         segment_sec = int(job["segment_sec"])
+        save_to_vault = bool(job.get("save_to_vault", True))
+        filename = job["filename"]
 
     started = time.perf_counter()
+    rec_id: Optional[str] = None
     try:
         chunks_dir = job_dir / "chunks"
         chunks_dir.mkdir(parents=True, exist_ok=True)
@@ -571,7 +830,27 @@ async def _run_job_worker(job_id: str, api_key: str):
             split_audio_to_wav_segments, str(raw_path), chunks_dir, segment_sec
         )
 
-        # Immediately delete original large raw upload to free disk space
+        # Save a compact Opus 32kbps archive copy to VPS vault if enabled, then delete raw upload
+        if save_to_vault:
+            rec_id = f"up_{uuid.uuid4().hex[:10]}"
+            rec_dir = _recording_dir(rec_id)
+            rec_dir.mkdir(parents=True, exist_ok=True)
+            now = time.time()
+            meta = {
+                "id": rec_id,
+                "title": Path(filename).stem,
+                "source": "upload",
+                "mode": mode,
+                "status": "recording",
+                "duration_sec": 0.0,
+                "engine": "",
+                "segments": [],
+                "created_at": now,
+                "updated_at": now,
+            }
+            _save_recording_meta(rec_dir, meta)
+            await asyncio.to_thread(encode_to_opus_ogg, str(raw_path), str(rec_dir / "meeting.ogg"))
+
         try:
             if raw_path.exists():
                 raw_path.unlink()
@@ -585,9 +864,12 @@ async def _run_job_worker(job_id: str, api_key: str):
                     job["status"] = "cancelled"
                     job["updated_at"] = time.time()
                 _delete_job_files(job_id)
+                if rec_id:
+                    shutil.rmtree(_recording_dir(rec_id), ignore_errors=True)
                 return
             job["status"] = "processing"
             job["total_chunks"] = len(chunk_paths)
+            job["recording_id"] = rec_id or ""
             job["updated_at"] = time.time()
 
         for idx, chunk_path in enumerate(chunk_paths):
@@ -598,6 +880,8 @@ async def _run_job_worker(job_id: str, api_key: str):
                         job["status"] = "cancelled"
                         job["updated_at"] = time.time()
                     _delete_job_files(job_id)
+                    if rec_id:
+                        shutil.rmtree(_recording_dir(rec_id), ignore_errors=True)
                     return
 
             start_s = idx * segment_sec
@@ -607,12 +891,20 @@ async def _run_job_worker(job_id: str, api_key: str):
             try:
                 res = await process_wav_by_mode(str(chunk_path), mode, source_lang, api_key)
             finally:
-                # Immediately delete processed chunk wav so disk usage stays near zero
                 try:
                     if chunk_path.exists():
                         chunk_path.unlink()
                 except OSError:
                     pass
+
+            seg_obj = {
+                "index": idx + 1,
+                "label": label,
+                "detected_language": res.get("detected_language", ""),
+                "vi": res.get("vi", ""),
+                "en": res.get("en", ""),
+                "duration_sec": res.get("duration_sec", 0.0),
+            }
 
             with _jobs_lock:
                 job = _jobs.get(job_id)
@@ -621,19 +913,34 @@ async def _run_job_worker(job_id: str, api_key: str):
                 job["completed_chunks"] = idx + 1
                 job["engine"] = res.get("engine") or job.get("engine") or mode
                 job["detected_language"] = res.get("detected_language") or job.get("detected_language")
-                job["segments"].append(
-                    {
-                        "index": idx + 1,
-                        "label": label,
-                        "detected_language": res.get("detected_language", ""),
-                        "vi": res.get("vi", ""),
-                        "en": res.get("en", ""),
-                    }
-                )
+                job["segments"].append(seg_obj)
                 job["elapsed_sec"] = round(time.perf_counter() - started, 2)
                 job["updated_at"] = time.time()
 
+            if rec_id:
+                rec_dir = _recording_dir(rec_id)
+                with _rec_lock:
+                    meta = _load_recording_meta(rec_dir)
+                    if meta:
+                        meta.setdefault("segments", []).append(seg_obj)
+                        meta["duration_sec"] = round(
+                            float(meta.get("duration_sec", 0.0)) + float(res.get("duration_sec") or 0.0), 2
+                        )
+                        meta["engine"] = res.get("engine") or meta.get("engine", "")
+                        meta["updated_at"] = time.time()
+                        _save_recording_meta(rec_dir, meta)
+
         _delete_job_files(job_id)
+        if rec_id:
+            rec_dir = _recording_dir(rec_id)
+            with _rec_lock:
+                meta = _load_recording_meta(rec_dir)
+                if meta:
+                    meta["status"] = "completed"
+                    meta["updated_at"] = time.time()
+                    _save_recording_meta(rec_dir, meta)
+            enforce_vault_quota(protect_id=rec_id)
+
         with _jobs_lock:
             job = _jobs.get(job_id)
             if job:
@@ -642,6 +949,8 @@ async def _run_job_worker(job_id: str, api_key: str):
                 job["updated_at"] = time.time()
     except Exception as exc:
         _delete_job_files(job_id)
+        if rec_id:
+            shutil.rmtree(_recording_dir(rec_id), ignore_errors=True)
         msg = exc.detail if isinstance(exc, HTTPException) else str(exc)
         with _jobs_lock:
             job = _jobs.get(job_id)
@@ -663,6 +972,7 @@ def _serialize_job(job: dict[str, Any], include_segments: bool = True) -> dict[s
         "total_chunks": job["total_chunks"],
         "completed_chunks": job["completed_chunks"],
         "uploaded_bytes": job["uploaded_bytes"],
+        "recording_id": job.get("recording_id", ""),
         "engine": job.get("engine", ""),
         "detected_language": job.get("detected_language", ""),
         "elapsed_sec": job.get("elapsed_sec", 0.0),
@@ -681,6 +991,8 @@ def _serialize_job(job: dict[str, Any], include_segments: bool = True) -> dict[s
     return out
 
 
+# ================= ROUTES =================
+
 @app.get("/")
 async def index():
     return FileResponse(str(STATIC_DIR / "index.html"))
@@ -688,33 +1000,233 @@ async def index():
 
 @app.get("/api/health")
 async def health():
-    used_mb = round(get_dir_size_bytes(JOBS_ROOT) / (1024 * 1024), 2)
+    tmp_mb = round(get_dir_size_bytes(JOBS_ROOT) / (1024 * 1024), 2)
+    vault_cfg = load_vault_settings()
+    recs = list_all_recordings()
+    vault_mb = round(sum(r["size_bytes"] for r in recs) / (1024 * 1024), 2)
     with _jobs_lock:
         active_count = sum(1 for j in _jobs.values() if j["status"] in ("uploading", "splitting", "processing"))
         total_jobs = len(_jobs)
     return {
         "status": "ok",
-        "version": "2.0.0",
+        "version": "2.1.0",
         "local_model": WHISPER_MODEL_NAME,
         "local_model_loaded": _whisper_loaded,
         "server_has_groq_key": bool(DEFAULT_GROQ_KEY),
         "server_has_gemini_key": bool(DEFAULT_GEMINI_KEY),
-        "storage_used_mb": used_mb,
-        "storage_max_mb": MAX_STORAGE_MB,
+        "storage_used_mb": tmp_mb,
+        "storage_max_mb": MAX_TMP_STORAGE_MB,
+        "vault_used_mb": vault_mb,
+        "vault_max_mb": vault_cfg["max_mb"],
+        "vault_count": len(recs),
+        "vault_max_meetings": vault_cfg["max_meetings"],
         "auto_cleanup_hours": AUTO_CLEANUP_HOURS,
         "active_jobs": active_count,
         "total_jobs": total_jobs,
     }
 
 
+@app.get("/api/settings")
+async def get_settings():
+    return load_vault_settings()
+
+
+@app.put("/api/settings")
+async def update_settings(payload: dict[str, Any] = Body(...)):
+    updated = save_vault_settings(payload)
+    recs = list_all_recordings()
+    return {
+        "settings": updated,
+        "vault_used_mb": round(sum(r["size_bytes"] for r in recs) / (1024 * 1024), 2),
+        "vault_count": len(recs),
+    }
+
+
+# ----- LIVE MEETING RECORDING SESSIONS (ZERO BROWSER RAM, SAVED CHUNK-BY-CHUNK ON VPS) -----
+
+@app.post("/api/recordings/start")
+async def start_recording_session(
+    title: str = Form(""),
+    mode: Literal["local", "groq", "gemini"] = Form("local"),
+):
+    now = time.time()
+    rec_id = f"rec_{uuid.uuid4().hex[:10]}"
+    rec_dir = _recording_dir(rec_id)
+    (rec_dir / "chunks").mkdir(parents=True, exist_ok=True)
+    default_title = datetime.fromtimestamp(now, tz=VN_TZ).strftime("Cuộc họp %d/%m/%Y %H:%M")
+    meta = {
+        "id": rec_id,
+        "title": title.strip() or default_title,
+        "source": "live_mic",
+        "mode": mode,
+        "status": "recording",
+        "duration_sec": 0.0,
+        "engine": "",
+        "segments": [],
+        "created_at": now,
+        "updated_at": now,
+    }
+    _save_recording_meta(rec_dir, meta)
+    enforce_vault_quota(protect_id=rec_id)
+    return {"recording_id": rec_id, "title": meta["title"]}
+
+
+@app.post("/api/recordings/{rec_id}/finish")
+async def finish_recording_session(rec_id: str):
+    rec_dir = _recording_dir(rec_id)
+    if not (rec_dir / "meta.json").exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy phiên ghi âm.")
+
+    merged = await asyncio.to_thread(merge_recording_chunks, rec_dir)
+    if merged and merged.exists():
+        shutil.rmtree(rec_dir / "chunks", ignore_errors=True)
+
+    with _rec_lock:
+        meta = _load_recording_meta(rec_dir)
+        if not meta:
+            raise HTTPException(status_code=404, detail="Không tìm thấy phiên ghi âm.")
+        meta["status"] = "completed"
+        meta["updated_at"] = time.time()
+        _save_recording_meta(rec_dir, meta)
+        final_meta = _load_recording_meta(rec_dir)
+
+    evicted = enforce_vault_quota(protect_id=rec_id)
+    return {"recording": final_meta, "evicted_oldest": evicted}
+
+
+@app.get("/api/recordings")
+async def get_recordings():
+    cfg = load_vault_settings()
+    recs = list_all_recordings()
+    used_mb = round(sum(r["size_bytes"] for r in recs) / (1024 * 1024), 2)
+    summaries = []
+    for r in recs:
+        summaries.append(
+            {
+                "id": r["id"],
+                "title": r.get("title", r["id"]),
+                "source": r.get("source", "live_mic"),
+                "mode": r.get("mode", "local"),
+                "status": r.get("status", "completed"),
+                "duration_sec": r.get("duration_sec", 0.0),
+                "segment_count": len(r.get("segments", [])),
+                "size_mb": r["size_mb"],
+                "has_audio": r["has_merged_audio"] or r["chunk_count"] > 0,
+                "engine": r.get("engine", ""),
+                "created_at": r.get("created_at", 0),
+            }
+        )
+    return {
+        "recordings": summaries,
+        "vault_used_mb": used_mb,
+        "vault_max_mb": cfg["max_mb"],
+        "vault_count": len(summaries),
+        "vault_max_meetings": cfg["max_meetings"],
+        "settings": cfg,
+    }
+
+
+@app.get("/api/recordings/{rec_id}")
+async def get_recording_detail(rec_id: str):
+    rec_dir = _recording_dir(rec_id)
+    meta = _load_recording_meta(rec_dir)
+    if not meta:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bản ghi cuộc họp.")
+    segs = meta.get("segments", [])
+    meta["vi"] = "\n\n".join(f"{s['label']} {s['vi']}".strip() for s in segs if s.get("vi"))
+    meta["en"] = "\n\n".join(f"{s['label']} {s['en']}".strip() for s in segs if s.get("en"))
+    return meta
+
+
+@app.get("/api/recordings/{rec_id}/audio")
+async def download_recording_audio(rec_id: str, download: int = 0):
+    rec_dir = _recording_dir(rec_id)
+    meta = _load_recording_meta(rec_dir)
+    if not meta:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bản ghi.")
+    merged = rec_dir / "meeting.ogg"
+    if not merged.exists():
+        merged = await asyncio.to_thread(merge_recording_chunks, rec_dir)
+    if not merged or not merged.exists():
+        raise HTTPException(status_code=404, detail="Chưa có dữ liệu âm thanh cho cuộc họp này.")
+
+    safe_title = "".join(c if c.isalnum() or c in ("-", "_", " ") else "_" for c in meta.get("title", rec_id)).strip().replace(" ", "_") or rec_id
+    headers = {}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="{safe_title}.ogg"'
+    return FileResponse(str(merged), media_type="audio/ogg", headers=headers)
+
+
+@app.get("/api/recordings/{rec_id}/export")
+async def export_recording_markdown(rec_id: str):
+    rec_dir = _recording_dir(rec_id)
+    meta = _load_recording_meta(rec_dir)
+    if not meta:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bản ghi.")
+    segs = meta.get("segments", [])
+    vi_txt = "\n\n".join(f"{s['label']} {s['vi']}".strip() for s in segs if s.get("vi"))
+    en_txt = "\n\n".join(f"{s['label']} {s['en']}".strip() for s in segs if s.get("en"))
+    lines = [
+        f"# Biên bản cuộc họp: {meta.get('title', rec_id)}",
+        f"- Thời lượng âm thanh: {format_timestamp(meta.get('duration_sec', 0))}",
+        f"- Công cụ xử lý: {meta.get('engine') or meta.get('mode')}",
+        "",
+        "## 🇻🇳 TIẾNG VIỆT",
+        vi_txt or "(Trống)",
+        "",
+        "## 🇬🇧 ENGLISH",
+        en_txt or "(Empty)",
+        "",
+    ]
+    safe_title = "".join(c if c.isalnum() or c in ("-", "_", " ") else "_" for c in meta.get("title", rec_id)).strip().replace(" ", "_") or rec_id
+    return PlainTextResponse(
+        "\n".join(lines),
+        headers={"Content-Disposition": f'attachment; filename="{safe_title}_bilingual.md"'},
+    )
+
+
+@app.delete("/api/recordings/{rec_id}")
+async def delete_recording(rec_id: str):
+    rec_dir = _recording_dir(rec_id)
+    if not rec_dir.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy bản ghi.")
+    with _rec_lock:
+        shutil.rmtree(rec_dir, ignore_errors=True)
+    recs = list_all_recordings()
+    return {
+        "deleted": rec_id,
+        "vault_used_mb": round(sum(r["size_bytes"] for r in recs) / (1024 * 1024), 2),
+        "vault_count": len(recs),
+    }
+
+
+@app.delete("/api/recordings")
+async def clear_all_recordings():
+    removed = 0
+    with _rec_lock:
+        for r in list_all_recordings():
+            if r.get("status") != "recording":
+                shutil.rmtree(RECORDINGS_ROOT / r["id"], ignore_errors=True)
+                removed += 1
+    recs = list_all_recordings()
+    return {
+        "removed": removed,
+        "vault_used_mb": round(sum(r["size_bytes"] for r in recs) / (1024 * 1024), 2),
+        "vault_count": len(recs),
+    }
+
+
+# ----- SINGLE-CHUNK TRANSCRIBE (WITH OPTIONAL PERSISTENT VPS ARCHIVE) -----
+
 @app.post("/api/transcribe")
 async def transcribe(
     file: UploadFile = File(...),
     mode: Literal["local", "groq", "gemini"] = Form("local"),
     source_lang: Literal["auto", "vi", "en"] = Form("auto"),
+    recording_id: str = Form(""),
+    segment_label: str = Form(""),
     x_api_key: Optional[str] = Header(default=None),
 ):
-    """Fast single-segment endpoint (used for short recordings and 2-min live rolling chunks)."""
     started = time.perf_counter()
     raw_bytes = await file.read()
     if not raw_bytes:
@@ -735,9 +1247,24 @@ async def transcribe(
         await asyncio.to_thread(convert_to_wav_16k, in_path, wav_path)
         result = await process_wav_by_mode(wav_path, mode, source_lang, (x_api_key or "").strip())
 
+        if recording_id.strip():
+            await asyncio.to_thread(
+                append_chunk_to_recording,
+                recording_id.strip(),
+                wav_path,
+                segment_label.strip() or "[00:00]",
+                result.get("vi", ""),
+                result.get("en", ""),
+                float(result.get("duration_sec") or 0.0),
+                result.get("engine", ""),
+                result.get("detected_language", ""),
+            )
+
     result["elapsed_sec"] = round(time.perf_counter() - started, 2)
     return JSONResponse(result)
 
+
+# ----- CHUNKED LARGE FILE UPLOAD JOBS -----
 
 @app.post("/api/jobs/init")
 async def init_job(
@@ -745,8 +1272,8 @@ async def init_job(
     mode: Literal["local", "groq", "gemini"] = Form("local"),
     source_lang: Literal["auto", "vi", "en"] = Form("auto"),
     segment_sec: int = Form(DEFAULT_SEGMENT_SECONDS),
+    save_to_vault: bool = Form(True),
 ):
-    """Initialize a chunked upload job for long meetings (supports up to 350 MB / 2-3+ hours)."""
     cleanup_stale_jobs(force_all_finished=False)
     segment_sec = max(60, min(300, segment_sec))
     job_id = uuid.uuid4().hex[:12]
@@ -762,6 +1289,8 @@ async def init_job(
         "mode": mode,
         "source_lang": source_lang,
         "segment_sec": segment_sec,
+        "save_to_vault": save_to_vault,
+        "recording_id": "",
         "status": "uploading",
         "total_chunks": 0,
         "completed_chunks": 0,
@@ -783,11 +1312,7 @@ async def init_job(
 
 
 @app.post("/api/jobs/{job_id}/part")
-async def upload_job_part(
-    job_id: str,
-    part: UploadFile = File(...),
-):
-    """Append a <=25 MB binary slice of a large meeting file (bypasses Cloudflare 100 MB request cap)."""
+async def upload_job_part(job_id: str, part: UploadFile = File(...)):
     with _jobs_lock:
         job = _jobs.get(job_id)
         if not job or job["status"] != "uploading":
@@ -819,11 +1344,7 @@ async def upload_job_part(
 
 
 @app.post("/api/jobs/{job_id}/start")
-async def start_job(
-    job_id: str,
-    x_api_key: Optional[str] = Header(default=None),
-):
-    """Start async ffmpeg splitting & chunk-by-chunk transcription."""
+async def start_job(job_id: str, x_api_key: Optional[str] = Header(default=None)):
     with _jobs_lock:
         job = _jobs.get(job_id)
         if not job:
@@ -851,7 +1372,7 @@ async def list_jobs():
         return {
             "jobs": [_serialize_job(j, include_segments=False) for j in items],
             "storage_used_mb": round(get_dir_size_bytes(JOBS_ROOT) / (1024 * 1024), 2),
-            "storage_max_mb": MAX_STORAGE_MB,
+            "storage_max_mb": MAX_TMP_STORAGE_MB,
         }
 
 
@@ -923,5 +1444,4 @@ async def export_job(job_id: str):
 
 @app.delete("/api/storage/cleanup")
 async def manual_cleanup():
-    """Manually wipe all finished/cancelled jobs and orphan temp files on VPS."""
     return cleanup_stale_jobs(force_all_finished=True)
