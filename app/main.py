@@ -675,10 +675,6 @@ async def transcribe_gemini(wav_path: str, source_lang: str, api_key: str) -> di
         "If the audio has no speech, return empty strings for the text fields."
     )
 
-    url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-2.5-flash:generateContent?key={api_key}"
-    )
     body = {
         "contents": [
             {
@@ -694,12 +690,29 @@ async def transcribe_gemini(wav_path: str, source_lang: str, api_key: str) -> di
         },
     }
 
+    resp = None
+    used_model = ""
+    last_err = ""
     async with httpx.AsyncClient(timeout=90.0) as client:
-        resp = await client.post(url, json=body)
-    if resp.status_code != 200:
+        for gem_model in ("gemini-3-flash-preview", "gemini-flash-latest", "gemini-3.1-flash-lite"):
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{gem_model}:generateContent"
+            r = await client.post(
+                url,
+                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                json=body,
+            )
+            if r.status_code == 200:
+                resp = r
+                used_model = gem_model
+                break
+            last_err = f"({r.status_code}) {r.text[:300]}"
+            if r.status_code not in (404, 400):
+                break
+
+    if resp is None:
         raise HTTPException(
-            status_code=resp.status_code,
-            detail=f"Gemini API lỗi ({resp.status_code}): {resp.text[:300]}",
+            status_code=502,
+            detail=f"Gemini API lỗi: {last_err}",
         )
 
     candidates = resp.json().get("candidates") or []
@@ -717,7 +730,7 @@ async def transcribe_gemini(wav_path: str, source_lang: str, api_key: str) -> di
         "vi": (parsed.get("vi") or "").strip(),
         "en": (parsed.get("en") or "").strip(),
         "duration_sec": 0.0,
-        "engine": "Google Gemini 2.5 Flash",
+        "engine": f"Google Gemini ({used_model})",
     }
 
 

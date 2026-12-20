@@ -385,6 +385,7 @@
     let currentMode = localStorage.getItem('vb_mode') || 'local';
     let currentLang = localStorage.getItem('vb_lang') || 'auto';
     let chunkSeconds = parseInt(localStorage.getItem('vb_chunk_sec') || '120', 10);
+    let serverHasKey = { groq: false, gemini: false };
 
     // Live rolling recording state (zero browser RAM accumulation)
     let isRecording = false;
@@ -458,12 +459,17 @@
         apiKeyBox.classList.add('show');
         document.getElementById('meetingTipBanner').classList.remove('show');
         apiKeyInput.value = localStorage.getItem('vb_key_' + currentMode) || '';
+        const hasSrv = Boolean(serverHasKey[currentMode]);
         if (currentMode === 'groq') {
-          apiKeyLabel.textContent = 'Groq API Key (Rất khuyên dùng cho họp 2 tiếng — miễn phí, cực nhanh)';
-          apiKeyHint.innerHTML = 'Lấy key miễn phí tại <a href="https://console.groq.com/keys" target="_blank">console.groq.com/keys</a>. Key chỉ lưu trên trình duyệt của bạn.';
+          apiKeyLabel.textContent = hasSrv
+            ? '✅ VPS đã cấu hình sẵn Groq API Key (dùng ngay không cần dán — hoặc nhập key khác để ghi đè)'
+            : 'Groq API Key (Rất khuyên dùng cho họp 2 tiếng — miễn phí, cực nhanh)';
+          apiKeyHint.innerHTML = 'Lấy key miễn phí tại <a href="https://console.groq.com/keys" target="_blank">console.groq.com/keys</a>. Key nhập ở đây chỉ lưu trên trình duyệt của bạn.';
         } else {
-          apiKeyLabel.textContent = 'Google Gemini API Key (Dịch song ngữ Việt–Anh mượt nhất)';
-          apiKeyHint.innerHTML = 'Lấy key tại <a href="https://aistudio.google.com/apikey" target="_blank">aistudio.google.com/apikey</a>. Key chỉ lưu trên trình duyệt của bạn.';
+          apiKeyLabel.textContent = hasSrv
+            ? '✅ VPS đã cấu hình sẵn Gemini API Key (dùng ngay không cần dán — hoặc nhập key khác để ghi đè)'
+            : 'Google Gemini API Key (Dịch song ngữ Việt–Anh mượt nhất)';
+          apiKeyHint.innerHTML = 'Lấy key tại <a href="https://aistudio.google.com/apikey" target="_blank">aistudio.google.com/apikey</a>. Key nhập ở đây chỉ lưu trên trình duyệt của bạn.';
         }
       }
     }
@@ -752,7 +758,7 @@
     async function uploadLargeMeetingFile(file) {
       hideError();
       if (file.size > 350 * 1024 * 1024) { showError('File vượt quá giới hạn 350 MB.'); return; }
-      if (currentMode !== 'local' && !getApiKey()) {
+      if (currentMode !== 'local' && !getApiKey() && !serverHasKey[currentMode]) {
         showError(`Vui lòng nhập ${currentMode.toUpperCase()} API Key trước (hoặc chọn Nội bộ VPS).`);
         return;
       }
@@ -1050,6 +1056,9 @@
         const d = await r.json();
         document.getElementById('healthText').textContent = `v${d.version} · Whisper ${d.local_model}`;
         document.getElementById('tmpUsageText').textContent = `${d.storage_used_mb} MB`;
+        serverHasKey.groq = Boolean(d.server_has_groq_key);
+        serverHasKey.gemini = Boolean(d.server_has_gemini_key);
+        updateControlsUI();
       } catch {
         document.getElementById('healthText').textContent = 'Mất kết nối API';
       }
