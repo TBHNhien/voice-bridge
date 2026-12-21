@@ -1611,22 +1611,26 @@ TTS_VOICES = {
     "en-US-AndrewMultilingualNeural": "English — Male (Andrew)",
     "en-US-EmmaMultilingualNeural": "English — Female (Emma)",
 }
+TTS_MAX_CHARS = 500_000
+TTS_CHUNK_CHARS = 2_200
+TTS_CONCURRENCY = 3
+TTS_JOB_TTL_SECONDS = 2 * 3600
+TTS_JOBS_ROOT = Path(tempfile.gettempdir()) / "voice_bridge_tts"
+TTS_JOBS_ROOT.mkdir(parents=True, exist_ok=True)
+
 _TTS_RATE_RE = re.compile(r"^[+-]?\d{1,2}%$")
 _TS_PREFIX_RE = re.compile(r"(?m)^\[\d{2}:\d{2}\s*-\s*\d{2}:\d{2}\]\s*")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…;])\s+")
+_tts_jobs: dict[str, dict[str, Any]] = {}
+_tts_jobs_lock = threading.Lock()
 
 
-@app.get("/api/tts/voices")
-async def list_tts_voices(_: dict[str, Any] = Depends(require_user)):
-    return {"voices": [{"id": k, "label": v} for k, v in TTS_VOICES.items()]}
-
-
-@app.post("/api/tts")
-async def synthesize_tts(payload: dict[str, Any] = Body(...), _: dict[str, Any] = Depends(require_user)):
+def _normalize_tts_params(payload: dict[str, Any], max_chars: int = TTS_MAX_CHARS) -> tuple[str, str, str]:
     raw_text = str(payload.get("text") or "").strip()
     if not raw_text:
         raise HTTPException(status_code=400, detail="Nội dung văn bản đang trống.")
-    if len(raw_text) > 20000:
-        raise HTTPException(status_code=400, detail="Văn bản tối đa 20.000 ký tự mỗi lần đọc.")
+    if len(raw_text) > max_chars:
+        raise HTTPException(status_code=400, detail=f"Văn bản tối đa {max_chars:,} ký tự mỗi lần tạo.")
 
     voice = str(payload.get("voice") or "vi-VN-HoaiMyNeural").strip()
     if voice not in TTS_VOICES:
@@ -1641,6 +1645,299 @@ async def synthesize_tts(payload: dict[str, Any] = Body(...), _: dict[str, Any] 
     clean_text = _TS_PREFIX_RE.sub("", raw_text).strip()
     if not clean_text:
         raise HTTPException(status_code=400, detail="Không có nội dung văn bản để đọc.")
+    return clean_text, voice, rate
+
+
+def _split_tts_chunks(text: str, max_chars: int = TTS_CHUNK_CHARS) -> list[str]:
+    """Split long text cleanly along paragraph -> sentence -> word boundaries."""
+    chunks: list[str] = []
+    buf = ""
+
+    def flush() -> None:
+        nonlocal buf
+        if buf.strip():
+            chunks.append(buf.strip())
+        buf = ""
+
+    def append_piece(piece: str) -> None:
+        nonlocal buf
+        piece = piece.strip()
+        if not piece:
+            return
+        if len(piece) <= max_chars:
+            candidate = f"{buf}\n{piece}" if buf else piece
+            if len(candidate) <= max_chars:
+                buf = candidate
+            else:
+                flush()
+                buf = piece
+            return
+        # Split oversized sentence on whitespace, then hard-slice unspaced tokens
+        for word in piece.split():
+            while len(word) > max_chars:
+                flush()
+                chunks.append(word[:max_chars])
+                word = word[max_chars:]
+            candidate = f"{buf} {word}" if buf else word
+            if len(candidate) <= max_chars:
+                buf = candidate
+            else:
+                flush()
+                buf = word
+
+    for para in re.split(r"\n+", text):
+        para = para.strip()
+        if not para:
+            continue
+        if len(para) <= max_chars:
+            append_piece(para)
+        else:
+            for sent in _SENTENCE_SPLIT_RE.split(para):
+                append_piece(sent)
+    flush()
+    return chunks
+
+
+def _cleanup_stale_tts_jobs() -> None:
+    now = time.time()
+    to_remove: list[tuple[str, str]] = []
+    with _tts_jobs_lock:
+        finished = [
+            (jid, j)
+            for jid, j in _tts_jobs.items()
+            if j["status"] in ("done", "error", "canceled")
+        ]
+        finished.sort(key=lambda item: item[1]["updated_at"], reverse=True)
+        for idx, (jid, j) in enumerate(finished):
+            if idx >= 15 or (now - j["updated_at"]) > TTS_JOB_TTL_SECONDS:
+                to_remove.append((jid, j["job_dir"]))
+        for jid, _ in to_remove:
+            _tts_jobs.pop(jid, None)
+    for _, jdir in to_remove:
+        shutil.rmtree(jdir, ignore_errors=True)
+
+
+async def _synthesize_chunk_to_file(text: str, voice: str, rate: str, out_path: Path) -> None:
+    last_exc: Optional[Exception] = None
+    for attempt in range(1, 4):
+        try:
+            buf = io.BytesIO()
+            comm = edge_tts.Communicate(text, voice=voice, rate=rate)
+            async for chunk in comm.stream():
+                if chunk.get("type") == "audio":
+                    buf.write(chunk["data"])
+            data = buf.getvalue()
+            if not data:
+                raise RuntimeError("Empty audio response from edge-tts")
+            out_path.write_bytes(data)
+            return
+        except Exception as exc:
+            last_exc = exc
+            if attempt < 3:
+                await asyncio.sleep(attempt)
+    raise RuntimeError(f"Lỗi tạo đoạn âm thanh sau 3 lần thử: {last_exc}")
+
+
+def _merge_mp3_chunks(chunk_paths: list[Path], out_path: Path) -> None:
+    if len(chunk_paths) == 1:
+        shutil.move(str(chunk_paths[0]), str(out_path))
+        return
+    concat_file = out_path.parent / "concat.txt"
+    concat_file.write_text(
+        "\n".join(f"file '{p.name}'" for p in chunk_paths) + "\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_file), "-c", "copy", str(out_path)],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0 or not out_path.exists():
+        # Fallback: direct MPEG frame concatenation
+        with open(out_path, "wb") as dst:
+            for p in chunk_paths:
+                dst.write(p.read_bytes())
+    for p in chunk_paths:
+        p.unlink(missing_ok=True)
+    concat_file.unlink(missing_ok=True)
+
+
+async def _run_tts_job_worker(job_id: str, chunks: list[str], voice: str, rate: str) -> None:
+    with _tts_jobs_lock:
+        job = _tts_jobs.get(job_id)
+        if not job:
+            return
+        job_dir = Path(job["job_dir"])
+        out_path = Path(job["output_path"])
+
+    sem = asyncio.Semaphore(TTS_CONCURRENCY)
+    chunk_paths = [job_dir / f"chunk_{i:04d}.mp3" for i in range(len(chunks))]
+
+    async def process_one(idx: int, text_piece: str) -> None:
+        async with sem:
+            with _tts_jobs_lock:
+                cur = _tts_jobs.get(job_id)
+                if not cur or cur["cancel_requested"]:
+                    raise asyncio.CancelledError()
+            await _synthesize_chunk_to_file(text_piece, voice, rate, chunk_paths[idx])
+            with _tts_jobs_lock:
+                cur = _tts_jobs.get(job_id)
+                if cur:
+                    cur["completed_chunks"] += 1
+                    cur["updated_at"] = time.time()
+
+    try:
+        tasks = [asyncio.create_task(process_one(i, c)) for i, c in enumerate(chunks)]
+        await asyncio.gather(*tasks)
+
+        with _tts_jobs_lock:
+            cur = _tts_jobs.get(job_id)
+            if not cur or cur["cancel_requested"]:
+                raise asyncio.CancelledError()
+            cur["status"] = "merging"
+            cur["updated_at"] = time.time()
+
+        await asyncio.to_thread(_merge_mp3_chunks, chunk_paths, out_path)
+        size_bytes = out_path.stat().st_size if out_path.exists() else 0
+
+        with _tts_jobs_lock:
+            cur = _tts_jobs.get(job_id)
+            if cur:
+                cur["status"] = "done"
+                cur["size_bytes"] = size_bytes
+                cur["updated_at"] = time.time()
+    except asyncio.CancelledError:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        with _tts_jobs_lock:
+            cur = _tts_jobs.get(job_id)
+            if cur:
+                cur["status"] = "canceled"
+                cur["error"] = "Đã hủy theo yêu cầu."
+                cur["updated_at"] = time.time()
+    except Exception as exc:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        with _tts_jobs_lock:
+            cur = _tts_jobs.get(job_id)
+            if cur:
+                cur["status"] = "error"
+                cur["error"] = str(exc)
+                cur["updated_at"] = time.time()
+
+
+def _get_tts_job_for_user(job_id: str, user: dict[str, Any]) -> dict[str, Any]:
+    with _tts_jobs_lock:
+        job = _tts_jobs.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ giọng đọc.")
+        if job["owner_id"] != user["id"] and user.get("role") != "superadmin":
+            raise HTTPException(status_code=403, detail="Bạn không có quyền truy cập tác vụ này.")
+        return dict(job)
+
+
+def _serialize_tts_job(job: dict[str, Any]) -> dict[str, Any]:
+    total = max(1, int(job["total_chunks"]))
+    done = int(job["completed_chunks"])
+    pct = 100 if job["status"] == "done" else min(99, int(round((done / total) * 100)))
+    jid = job["id"]
+    return {
+        "job_id": jid,
+        "status": job["status"],
+        "voice": job["voice"],
+        "rate": job["rate"],
+        "char_count": job["char_count"],
+        "total_chunks": job["total_chunks"],
+        "completed_chunks": done,
+        "percent": pct,
+        "size_bytes": job["size_bytes"],
+        "filename": job["filename"],
+        "error": job["error"],
+        "audio_url": f"/api/tts/jobs/{jid}/audio" if job["status"] == "done" else None,
+        "download_url": f"/api/tts/jobs/{jid}/audio?download=1" if job["status"] == "done" else None,
+    }
+
+
+@app.get("/api/tts/voices")
+async def list_tts_voices(_: dict[str, Any] = Depends(require_user)):
+    return {"voices": [{"id": k, "label": v} for k, v in TTS_VOICES.items()]}
+
+
+@app.post("/api/tts/jobs")
+async def create_tts_job(payload: dict[str, Any] = Body(...), user: dict[str, Any] = Depends(require_user)):
+    _cleanup_stale_tts_jobs()
+    clean_text, voice, rate = _normalize_tts_params(payload, max_chars=TTS_MAX_CHARS)
+    chunks = _split_tts_chunks(clean_text, max_chars=TTS_CHUNK_CHARS)
+    if not chunks:
+        raise HTTPException(status_code=400, detail="Không có nội dung văn bản để đọc.")
+
+    job_id = uuid.uuid4().hex[:12]
+    job_dir = TTS_JOBS_ROOT / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    lang_prefix = voice.split("-")[0]
+    filename = f"voice_{lang_prefix}_{ts}.mp3"
+    out_path = job_dir / "output.mp3"
+
+    now = time.time()
+    job = {
+        "id": job_id,
+        "owner_id": user["id"],
+        "status": "running",
+        "voice": voice,
+        "rate": rate,
+        "char_count": len(clean_text),
+        "total_chunks": len(chunks),
+        "completed_chunks": 0,
+        "size_bytes": 0,
+        "filename": filename,
+        "job_dir": str(job_dir),
+        "output_path": str(out_path),
+        "error": "",
+        "cancel_requested": False,
+        "created_at": now,
+        "updated_at": now,
+    }
+    with _tts_jobs_lock:
+        _tts_jobs[job_id] = job
+
+    asyncio.create_task(_run_tts_job_worker(job_id, chunks, voice, rate))
+    return _serialize_tts_job(job)
+
+
+@app.get("/api/tts/jobs/{job_id}")
+async def get_tts_job(job_id: str, user: dict[str, Any] = Depends(require_user)):
+    job = _get_tts_job_for_user(job_id, user)
+    return _serialize_tts_job(job)
+
+
+@app.post("/api/tts/jobs/{job_id}/cancel")
+async def cancel_tts_job(job_id: str, user: dict[str, Any] = Depends(require_user)):
+    _get_tts_job_for_user(job_id, user)
+    with _tts_jobs_lock:
+        if job_id in _tts_jobs:
+            _tts_jobs[job_id]["cancel_requested"] = True
+            _tts_jobs[job_id]["updated_at"] = time.time()
+    return {"job_id": job_id, "cancel_requested": True}
+
+
+@app.get("/api/tts/jobs/{job_id}/audio")
+async def get_tts_job_audio(job_id: str, download: int = 0, user: dict[str, Any] = Depends(require_user)):
+    job = _get_tts_job_for_user(job_id, user)
+    if job["status"] != "done":
+        raise HTTPException(status_code=409, detail="File âm thanh chưa sẵn sàng.")
+    out_path = Path(job["output_path"])
+    if not out_path.exists():
+        raise HTTPException(status_code=404, detail="File âm thanh đã hết hạn hoặc bị dọn dẹp.")
+    disp = "attachment" if download else "inline"
+    return FileResponse(
+        str(out_path),
+        media_type="audio/mpeg",
+        headers={"Content-Disposition": f'{disp}; filename="{job["filename"]}"'},
+    )
+
+
+@app.post("/api/tts")
+async def synthesize_tts(payload: dict[str, Any] = Body(...), _: dict[str, Any] = Depends(require_user)):
+    clean_text, voice, rate = _normalize_tts_params(payload, max_chars=20_000)
 
     buf = io.BytesIO()
     try:

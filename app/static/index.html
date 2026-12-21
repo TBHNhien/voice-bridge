@@ -436,12 +436,13 @@
                 <option value="vi-VN-HoaiMyNeural">Nữ · Hoài My</option>
                 <option value="vi-VN-NamMinhNeural">Nam · Nam Minh</option>
               </select>
+              <button type="button" class="btn-sm" onclick="loadTextFile('viOutput')">📄 Nạp .txt</button>
               <button type="button" class="btn-sm" onclick="speakAi('viOutput', 'viVoiceSelect', false, this)">🔊 Nghe AI</button>
               <button type="button" class="btn-sm" onclick="speakAi('viOutput', 'viVoiceSelect', true, this)">⬇️ MP3</button>
               <button type="button" class="btn-sm" onclick="copyText('viOutput', this)">📋 Copy</button>
             </div>
           </div>
-          <textarea class="result-text" id="viOutput" placeholder="Nội dung Tiếng Việt (hoặc dán văn bản bất kỳ để chuyển sang giọng đọc AI mượt mà)..."></textarea>
+          <textarea class="result-text" id="viOutput" placeholder="Nội dung Tiếng Việt (hoặc dán văn bản rất dài tới 500.000 ký tự / nạp file .txt, .md để tạo MP3 mượt mà)..."></textarea>
         </div>
 
         <div class="lang-box">
@@ -453,25 +454,34 @@
                 <option value="en-US-AndrewMultilingualNeural">Male · Andrew</option>
                 <option value="en-US-EmmaMultilingualNeural">Female · Emma</option>
               </select>
+              <button type="button" class="btn-sm" onclick="loadTextFile('enOutput')">📄 Load .txt</button>
               <button type="button" class="btn-sm" onclick="speakAi('enOutput', 'enVoiceSelect', false, this)">🔊 Listen AI</button>
               <button type="button" class="btn-sm" onclick="speakAi('enOutput', 'enVoiceSelect', true, this)">⬇️ MP3</button>
               <button type="button" class="btn-sm" onclick="copyText('enOutput', this)">📋 Copy</button>
             </div>
           </div>
-          <textarea class="result-text" id="enOutput" placeholder="English transcript (or paste any text here to generate smooth AI speech MP3)..."></textarea>
+          <textarea class="result-text" id="enOutput" placeholder="English transcript (or paste up to 500,000 chars / load .txt, .md to generate smooth AI speech MP3)..."></textarea>
         </div>
       </div>
 
-      <div id="ttsPlayerBar" style="display:none; margin-top:12px; padding:10px 12px; border-radius:10px; background:rgba(99,102,241,0.10); border:1px solid rgba(99,102,241,0.28); align-items:center; gap:10px; flex-wrap:wrap;">
-        <span style="font-size:13px; font-weight:600;">🎙️ Giọng AI:</span>
-        <select id="ttsRateSelect" class="btn-sm" style="padding:4px 6px;">
-          <option value="-15%">0.85x</option>
-          <option value="+0%" selected>1.0x</option>
-          <option value="+15%">1.15x</option>
-          <option value="+30%">1.3x</option>
-        </select>
-        <audio id="ttsAudioPlayer" controls style="flex:1; min-width:220px; height:36px;"></audio>
-        <a id="ttsDownloadLink" class="btn-sm" download="voice_bridge.mp3" style="text-decoration:none;">⬇️ Tải MP3</a>
+      <input type="file" id="ttsTextFileInput" accept=".txt,.md,text/plain,text/markdown" hidden />
+      <div id="ttsPlayerBar" style="display:none; margin-top:12px; padding:12px; border-radius:10px; background:rgba(99,102,241,0.10); border:1px solid rgba(99,102,241,0.28); flex-direction:column; gap:8px;">
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+          <span style="font-size:13px; font-weight:600;">🎙️ Giọng AI:</span>
+          <select id="ttsRateSelect" class="btn-sm" style="padding:4px 6px;">
+            <option value="-15%">0.85x</option>
+            <option value="+0%" selected>1.0x</option>
+            <option value="+15%">1.15x</option>
+            <option value="+30%">1.3x</option>
+          </select>
+          <span id="ttsStatusText" style="font-size:13px; opacity:0.9; flex:1;"></span>
+          <button type="button" id="ttsCancelBtn" class="btn-sm btn-danger" style="display:none;" onclick="cancelTtsJob()">✖ Hủy</button>
+          <a id="ttsDownloadLink" class="btn-sm" style="display:none; text-decoration:none;">⬇️ Tải MP3</a>
+        </div>
+        <div id="ttsProgressWrap" style="display:none; width:100%; height:6px; border-radius:999px; background:rgba(255,255,255,0.14); overflow:hidden;">
+          <div id="ttsProgressFill" style="width:0%; height:100%; background:#6366f1; transition:width 0.25s ease;"></div>
+        </div>
+        <audio id="ttsAudioPlayer" controls style="display:none; width:100%; height:36px;"></audio>
       </div>
     </div>
 
@@ -1382,44 +1392,124 @@
       setTimeout(() => btn.textContent = old, 1200);
     }
 
-    let _ttsBlobUrl = null;
+    let _ttsActiveJobId = null;
+    let _ttsPollTimer = null;
+
+    function loadTextFile(targetTextareaId) {
+      const inp = document.getElementById('ttsTextFileInput');
+      inp.value = '';
+      inp.onchange = async () => {
+        const f = inp.files && inp.files[0];
+        if (!f) return;
+        const txt = await f.text();
+        document.getElementById(targetTextareaId).value = txt;
+      };
+      inp.click();
+    }
+
+    async function cancelTtsJob() {
+      if (!_ttsActiveJobId) return;
+      const jid = _ttsActiveJobId;
+      _ttsActiveJobId = null;
+      if (_ttsPollTimer) { clearTimeout(_ttsPollTimer); _ttsPollTimer = null; }
+      await fetch(`/api/tts/jobs/${jid}/cancel`, { method: 'POST' }).catch(() => {});
+      document.getElementById('ttsStatusText').textContent = 'Đã hủy tạo giọng AI.';
+      document.getElementById('ttsCancelBtn').style.display = 'none';
+      document.getElementById('ttsProgressWrap').style.display = 'none';
+    }
+
     async function speakAi(textareaId, voiceSelectId, autoDownload, btn) {
       const val = (document.getElementById(textareaId)?.value || '').trim();
-      if (!val) { alert('Vui lòng nhập hoặc dán văn bản cần đọc trước.'); return; }
+      if (!val) { alert('Vui lòng nhập, dán văn bản hoặc nạp file .txt/.md trước.'); return; }
       const voice = document.getElementById(voiceSelectId)?.value || 'vi-VN-HoaiMyNeural';
       const rate = document.getElementById('ttsRateSelect')?.value || '+0%';
+
+      if (_ttsActiveJobId) { await cancelTtsJob(); }
+
+      const bar = document.getElementById('ttsPlayerBar');
+      const statusEl = document.getElementById('ttsStatusText');
+      const progWrap = document.getElementById('ttsProgressWrap');
+      const progFill = document.getElementById('ttsProgressFill');
+      const cancelBtn = document.getElementById('ttsCancelBtn');
+      const player = document.getElementById('ttsAudioPlayer');
+      const dl = document.getElementById('ttsDownloadLink');
+
+      bar.style.display = 'flex';
+      progWrap.style.display = 'block';
+      progFill.style.width = '5%';
+      cancelBtn.style.display = 'inline-block';
+      player.style.display = 'none';
+      player.pause();
+      dl.style.display = 'none';
+      statusEl.textContent = `⏳ Đang chia đoạn (${val.length.toLocaleString()} ký tự)...`;
+
       const oldLabel = btn ? btn.textContent : '';
-      if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang tạo...'; }
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang gửi...'; }
       try {
-        const res = await fetch('/api/tts', {
+        const res = await fetch('/api/tts/jobs', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: val, voice, rate, download: !!autoDownload })
+          body: JSON.stringify({ text: val, voice, rate })
         });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
           throw new Error(err.detail || ('HTTP ' + res.status));
         }
-        const blob = await res.blob();
-        if (_ttsBlobUrl) URL.revokeObjectURL(_ttsBlobUrl);
-        _ttsBlobUrl = URL.createObjectURL(blob);
+        const job = await res.json();
+        _ttsActiveJobId = job.job_id;
+        statusEl.textContent = `⏳ Đang tạo giọng AI: 0/${job.total_chunks} đoạn (${job.char_count.toLocaleString()} ký tự)...`;
 
-        const bar = document.getElementById('ttsPlayerBar');
-        const player = document.getElementById('ttsAudioPlayer');
-        const dl = document.getElementById('ttsDownloadLink');
-        const fname = 'voice_' + voice.split('-')[0] + '_' + new Date().toISOString().slice(0,19).replace(/[:T-]/g,'') + '.mp3';
-        dl.href = _ttsBlobUrl;
-        dl.download = fname;
-        player.src = _ttsBlobUrl;
-        bar.style.display = 'flex';
+        const poll = async () => {
+          if (_ttsActiveJobId !== job.job_id) return;
+          const r = await fetch(`/api/tts/jobs/${job.job_id}`);
+          if (!r.ok) throw new Error('Không kiểm tra được tiến độ TTS.');
+          const st = await r.json();
+          progFill.style.width = Math.max(5, st.percent) + '%';
 
-        if (autoDownload) {
-          dl.click();
-        } else {
-          player.play().catch(() => {});
-        }
+          if (st.status === 'running') {
+            statusEl.textContent = `⏳ Đang tạo giọng AI: ${st.completed_chunks}/${st.total_chunks} đoạn (${st.percent}%)...`;
+            _ttsPollTimer = setTimeout(() => poll().catch(onErr), 800);
+            return;
+          }
+          if (st.status === 'merging') {
+            statusEl.textContent = `🔗 Đang ghép ${st.total_chunks} đoạn thành 1 file MP3...`;
+            _ttsPollTimer = setTimeout(() => poll().catch(onErr), 600);
+            return;
+          }
+          if (st.status === 'done') {
+            _ttsActiveJobId = null;
+            cancelBtn.style.display = 'none';
+            progWrap.style.display = 'none';
+            const mb = (st.size_bytes / (1024 * 1024)).toFixed(2);
+            statusEl.textContent = `✅ Hoàn tất (${st.total_chunks} đoạn · ${mb} MB)`;
+            dl.href = st.download_url;
+            dl.download = st.filename;
+            dl.style.display = 'inline-block';
+            player.src = st.audio_url;
+            player.style.display = 'block';
+            if (autoDownload) {
+              dl.click();
+            } else {
+              player.play().catch(() => {});
+            }
+            return;
+          }
+          throw new Error(st.error || ('Trạng thái: ' + st.status));
+        };
+
+        const onErr = (err) => {
+          _ttsActiveJobId = null;
+          cancelBtn.style.display = 'none';
+          progWrap.style.display = 'none';
+          statusEl.textContent = '❌ Lỗi: ' + (err.message || err);
+        };
+
+        _ttsPollTimer = setTimeout(() => poll().catch(onErr), 500);
       } catch (e) {
-        alert('Không tạo được giọng AI: ' + (e.message || e));
+        _ttsActiveJobId = null;
+        cancelBtn.style.display = 'none';
+        progWrap.style.display = 'none';
+        statusEl.textContent = '❌ Lỗi: ' + (e.message || e);
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = oldLabel; }
       }
