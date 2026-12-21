@@ -431,24 +431,47 @@
         <div class="lang-box">
           <div class="lang-head">
             <div class="lang-title">🇻🇳 Tiếng Việt</div>
-            <div style="display:flex; gap:6px;">
-              <button type="button" class="btn-sm" onclick="speakText('viOutput', 'vi-VN')">🔊 Nghe</button>
+            <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+              <select id="viVoiceSelect" class="btn-sm" style="padding:4px 6px;">
+                <option value="vi-VN-HoaiMyNeural">Nữ · Hoài My</option>
+                <option value="vi-VN-NamMinhNeural">Nam · Nam Minh</option>
+              </select>
+              <button type="button" class="btn-sm" onclick="speakAi('viOutput', 'viVoiceSelect', false, this)">🔊 Nghe AI</button>
+              <button type="button" class="btn-sm" onclick="speakAi('viOutput', 'viVoiceSelect', true, this)">⬇️ MP3</button>
               <button type="button" class="btn-sm" onclick="copyText('viOutput', this)">📋 Copy</button>
             </div>
           </div>
-          <textarea class="result-text" id="viOutput" placeholder="Nội dung Tiếng Việt theo từng mốc thời gian [00:00 - 02:00] sẽ nối tiếp tại đây..."></textarea>
+          <textarea class="result-text" id="viOutput" placeholder="Nội dung Tiếng Việt (hoặc dán văn bản bất kỳ để chuyển sang giọng đọc AI mượt mà)..."></textarea>
         </div>
 
         <div class="lang-box">
           <div class="lang-head">
             <div class="lang-title">🇬🇧 English</div>
-            <div style="display:flex; gap:6px;">
-              <button type="button" class="btn-sm" onclick="speakText('enOutput', 'en-US')">🔊 Listen</button>
+            <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+              <select id="enVoiceSelect" class="btn-sm" style="padding:4px 6px;">
+                <option value="en-US-AvaMultilingualNeural">Female · Ava</option>
+                <option value="en-US-AndrewMultilingualNeural">Male · Andrew</option>
+                <option value="en-US-EmmaMultilingualNeural">Female · Emma</option>
+              </select>
+              <button type="button" class="btn-sm" onclick="speakAi('enOutput', 'enVoiceSelect', false, this)">🔊 Listen AI</button>
+              <button type="button" class="btn-sm" onclick="speakAi('enOutput', 'enVoiceSelect', true, this)">⬇️ MP3</button>
               <button type="button" class="btn-sm" onclick="copyText('enOutput', this)">📋 Copy</button>
             </div>
           </div>
-          <textarea class="result-text" id="enOutput" placeholder="Timestamped English transcript will stream here segment by segment..."></textarea>
+          <textarea class="result-text" id="enOutput" placeholder="English transcript (or paste any text here to generate smooth AI speech MP3)..."></textarea>
         </div>
+      </div>
+
+      <div id="ttsPlayerBar" style="display:none; margin-top:12px; padding:10px 12px; border-radius:10px; background:rgba(99,102,241,0.10); border:1px solid rgba(99,102,241,0.28); align-items:center; gap:10px; flex-wrap:wrap;">
+        <span style="font-size:13px; font-weight:600;">🎙️ Giọng AI:</span>
+        <select id="ttsRateSelect" class="btn-sm" style="padding:4px 6px;">
+          <option value="-15%">0.85x</option>
+          <option value="+0%" selected>1.0x</option>
+          <option value="+15%">1.15x</option>
+          <option value="+30%">1.3x</option>
+        </select>
+        <audio id="ttsAudioPlayer" controls style="flex:1; min-width:220px; height:36px;"></audio>
+        <a id="ttsDownloadLink" class="btn-sm" download="voice_bridge.mp3" style="text-decoration:none;">⬇️ Tải MP3</a>
       </div>
     </div>
 
@@ -1359,13 +1382,47 @@
       setTimeout(() => btn.textContent = old, 1200);
     }
 
-    function speakText(id, lang) {
-      const val = document.getElementById(id).value.trim();
-      if (!val || !('speechSynthesis' in window)) return;
-      window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(val.slice(0, 1000));
-      u.lang = lang;
-      window.speechSynthesis.speak(u);
+    let _ttsBlobUrl = null;
+    async function speakAi(textareaId, voiceSelectId, autoDownload, btn) {
+      const val = (document.getElementById(textareaId)?.value || '').trim();
+      if (!val) { alert('Vui lòng nhập hoặc dán văn bản cần đọc trước.'); return; }
+      const voice = document.getElementById(voiceSelectId)?.value || 'vi-VN-HoaiMyNeural';
+      const rate = document.getElementById('ttsRateSelect')?.value || '+0%';
+      const oldLabel = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang tạo...'; }
+      try {
+        const res = await fetch('/api/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: val, voice, rate, download: !!autoDownload })
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || ('HTTP ' + res.status));
+        }
+        const blob = await res.blob();
+        if (_ttsBlobUrl) URL.revokeObjectURL(_ttsBlobUrl);
+        _ttsBlobUrl = URL.createObjectURL(blob);
+
+        const bar = document.getElementById('ttsPlayerBar');
+        const player = document.getElementById('ttsAudioPlayer');
+        const dl = document.getElementById('ttsDownloadLink');
+        const fname = 'voice_' + voice.split('-')[0] + '_' + new Date().toISOString().slice(0,19).replace(/[:T-]/g,'') + '.mp3';
+        dl.href = _ttsBlobUrl;
+        dl.download = fname;
+        player.src = _ttsBlobUrl;
+        bar.style.display = 'flex';
+
+        if (autoDownload) {
+          dl.click();
+        } else {
+          player.play().catch(() => {});
+        }
+      } catch (e) {
+        alert('Không tạo được giọng AI: ' + (e.message || e));
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = oldLabel; }
+      }
     }
 
     function escapeHtml(s) {

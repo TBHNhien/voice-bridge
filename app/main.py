@@ -1597,3 +1597,69 @@ async def export_job(job_id: str, _: dict[str, Any] = Depends(require_user)):
 @app.delete("/api/storage/cleanup")
 async def manual_cleanup(_: dict[str, Any] = Depends(require_superadmin)):
     return cleanup_stale_jobs(force_all_finished=True)
+
+
+# ================= NEURAL TEXT-TO-SPEECH (EDGE-TTS) =================
+import io
+import re
+import edge_tts
+
+TTS_VOICES = {
+    "vi-VN-HoaiMyNeural": "Tiếng Việt — Nữ (Hoài My)",
+    "vi-VN-NamMinhNeural": "Tiếng Việt — Nam (Nam Minh)",
+    "en-US-AvaMultilingualNeural": "English — Female (Ava)",
+    "en-US-AndrewMultilingualNeural": "English — Male (Andrew)",
+    "en-US-EmmaMultilingualNeural": "English — Female (Emma)",
+}
+_TTS_RATE_RE = re.compile(r"^[+-]?\d{1,2}%$")
+_TS_PREFIX_RE = re.compile(r"(?m)^\[\d{2}:\d{2}\s*-\s*\d{2}:\d{2}\]\s*")
+
+
+@app.get("/api/tts/voices")
+async def list_tts_voices(_: dict[str, Any] = Depends(require_user)):
+    return {"voices": [{"id": k, "label": v} for k, v in TTS_VOICES.items()]}
+
+
+@app.post("/api/tts")
+async def synthesize_tts(payload: dict[str, Any] = Body(...), _: dict[str, Any] = Depends(require_user)):
+    raw_text = str(payload.get("text") or "").strip()
+    if not raw_text:
+        raise HTTPException(status_code=400, detail="Nội dung văn bản đang trống.")
+    if len(raw_text) > 20000:
+        raise HTTPException(status_code=400, detail="Văn bản tối đa 20.000 ký tự mỗi lần đọc.")
+
+    voice = str(payload.get("voice") or "vi-VN-HoaiMyNeural").strip()
+    if voice not in TTS_VOICES:
+        raise HTTPException(status_code=400, detail="Giọng đọc không hợp lệ.")
+
+    rate = str(payload.get("rate") or "+0%").strip()
+    if not _TTS_RATE_RE.match(rate):
+        rate = "+0%"
+    if not rate.startswith(("+", "-")):
+        rate = "+" + rate
+
+    clean_text = _TS_PREFIX_RE.sub("", raw_text).strip()
+    if not clean_text:
+        raise HTTPException(status_code=400, detail="Không có nội dung văn bản để đọc.")
+
+    buf = io.BytesIO()
+    try:
+        comm = edge_tts.Communicate(clean_text, voice=voice, rate=rate)
+        async for chunk in comm.stream():
+            if chunk.get("type") == "audio":
+                buf.write(chunk["data"])
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Lỗi tạo giọng đọc AI: {exc}") from exc
+
+    audio_bytes = buf.getvalue()
+    if not audio_bytes:
+        raise HTTPException(status_code=502, detail="Không tạo được dữ liệu âm thanh.")
+
+    download = bool(payload.get("download"))
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    disp = "attachment" if download else "inline"
+    return Response(
+        content=audio_bytes,
+        media_type="audio/mpeg",
+        headers={"Content-Disposition": f'{disp}; filename="voice_bridge_{ts}.mp3"'},
+    )

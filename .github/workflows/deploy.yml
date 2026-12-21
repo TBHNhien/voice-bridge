@@ -1,0 +1,36 @@
+name: Deploy Voice Bridge to Solare VPS
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy /opt/voice-bridge via SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          port: ${{ secrets.VPS_PORT }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            set -e
+            if [ ! -d /opt/voice-bridge/.git ]; then
+              rm -rf /opt/voice-bridge
+              git clone https://github.com/TBHNhien/voice-bridge.git /opt/voice-bridge
+            else
+              cd /opt/voice-bridge
+              git fetch origin main
+              git reset --hard origin/main
+            fi
+            cd /opt/voice-bridge
+            docker compose up -d --build voice-bridge
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              curl -sf http://127.0.0.1:3100/api/health && break
+              sleep 3
+            done
+            echo ""
+            docker ps --filter "name=voice-bridge-app" --format "table {{.Names}}\t{{.Status}}"
