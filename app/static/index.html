@@ -488,6 +488,19 @@
     <div class="card">
       <div class="lang-head">
         <div>
+          <div class="lang-title">🎵 Thư Viện Giọng Đọc AI (MP3) Lưu Lâu Dài trên VPS</div>
+          <div class="subtitle" id="ttsLibrarySummary">Lưu vĩnh viễn trong volume VPS (không mất khi restart hay deploy). Tự xóa tay khi cần.</div>
+        </div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button type="button" class="btn-sm" onclick="refreshTtsLibrary()">🔄 Làm mới</button>
+        </div>
+      </div>
+      <div id="ttsLibraryList" style="margin-top:10px; display:flex; flex-direction:column; gap:8px;"></div>
+    </div>
+
+    <div class="card">
+      <div class="lang-head">
+        <div>
           <div class="lang-title">🗂️ Kho Lưu Trữ Ghi Âm Cuộc Họp trên Ổ Cứng VPS</div>
           <div class="subtitle">Nén Opus 32kbps (~30 MB cho 1 cuộc họp 2 tiếng). Tự xóa cuộc cũ nhất khi vượt giới hạn.</div>
         </div>
@@ -788,6 +801,7 @@
       restoreSavedTranscript();
       checkStatus();
       refreshVault();
+      refreshTtsLibrary();
       refreshJobs();
       if (isSA) refreshUsers();
     }
@@ -1481,12 +1495,13 @@
             cancelBtn.style.display = 'none';
             progWrap.style.display = 'none';
             const mb = (st.size_bytes / (1024 * 1024)).toFixed(2);
-            statusEl.textContent = `✅ Hoàn tất (${st.total_chunks} đoạn · ${mb} MB)`;
+            statusEl.textContent = `✅ Đã lưu vĩnh viễn trên VPS (${st.total_chunks} đoạn · ${mb} MB)`;
             dl.href = st.download_url;
             dl.download = st.filename;
             dl.style.display = 'inline-block';
             player.src = st.audio_url;
             player.style.display = 'block';
+            refreshTtsLibrary();
             if (autoDownload) {
               dl.click();
             } else {
@@ -1513,6 +1528,45 @@
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = oldLabel; }
       }
+    }
+
+    async function refreshTtsLibrary() {
+      const listEl = document.getElementById('ttsLibraryList');
+      const sumEl = document.getElementById('ttsLibrarySummary');
+      if (!listEl) return;
+      try {
+        const r = await fetch('/api/tts/library');
+        if (!r.ok) return;
+        const d = await r.json();
+        sumEl.textContent = `Đã lưu ${d.count} file MP3 · Tổng dung lượng ${d.total_mb} MB trên ổ cứng VPS (giữ lại qua mọi lần restart/deploy).`;
+        if (!d.items || d.items.length === 0) {
+          listEl.innerHTML = '<div class="subtitle" style="opacity:0.75;">Chưa có file MP3 nào được lưu. Dán văn bản ở trên và bấm 🔊 Nghe AI hoặc ⬇️ MP3 để tạo.</div>';
+          return;
+        }
+        listEl.innerHTML = d.items.map(item => {
+          const mb = (item.size_bytes / (1024 * 1024)).toFixed(2);
+          const dt = item.created_at ? new Date(item.created_at * 1000).toLocaleString('vi-VN') : '';
+          return `
+            <div style="padding:10px 12px; border-radius:10px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); display:flex; flex-direction:column; gap:6px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                <div style="font-size:13px; font-weight:600;">${escapeHtml(item.preview || item.filename)}${(item.preview || '').length >= 135 ? '…' : ''}</div>
+                <div style="display:flex; gap:6px;">
+                  <a class="btn-sm" href="${item.download_url}" download="${escapeHtml(item.filename)}" style="text-decoration:none;">⬇️ Tải MP3</a>
+                  <button type="button" class="btn-sm btn-danger" onclick="deleteTtsLibraryItem('${item.job_id}')">🗑️ Xóa</button>
+                </div>
+              </div>
+              <div class="subtitle" style="font-size:12px;">${escapeHtml(item.voice_label || item.voice)} · Tốc độ ${escapeHtml(item.rate)} · ${Number(item.char_count || 0).toLocaleString()} ký tự · ${mb} MB · ${escapeHtml(dt)}</div>
+              <audio class="vault-player" controls preload="none" src="${item.audio_url}"></audio>
+            </div>
+          `;
+        }).join('');
+      } catch (_) {}
+    }
+
+    async function deleteTtsLibraryItem(jobId) {
+      if (!confirm('Xóa file MP3 này khỏi VPS?')) return;
+      const r = await fetch(`/api/tts/jobs/${jobId}`, { method: 'DELETE' });
+      if (r.ok) refreshTtsLibrary();
     }
 
     function escapeHtml(s) {

@@ -1614,10 +1614,11 @@ TTS_VOICES = {
 TTS_MAX_CHARS = 500_000
 TTS_CHUNK_CHARS = 2_200
 TTS_CONCURRENCY = 3
-TTS_JOB_TTL_SECONDS = 2 * 3600
-TTS_JOBS_ROOT = Path(tempfile.gettempdir()) / "voice_bridge_tts"
+# Stored inside persistent RECORDINGS_ROOT with '_' prefix so meeting retention ignores it
+TTS_JOBS_ROOT = RECORDINGS_ROOT / "_tts_library"
 TTS_JOBS_ROOT.mkdir(parents=True, exist_ok=True)
 
+_TTS_ID_RE = re.compile(r"^[a-f0-9]{12}$")
 _TTS_RATE_RE = re.compile(r"^[+-]?\d{1,2}%$")
 _TS_PREFIX_RE = re.compile(r"(?m)^\[\d{2}:\d{2}\s*-\s*\d{2}:\d{2}\]\s*")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…;])\s+")
@@ -1699,22 +1700,56 @@ def _split_tts_chunks(text: str, max_chars: int = TTS_CHUNK_CHARS) -> list[str]:
 
 
 def _cleanup_stale_tts_jobs() -> None:
+    """Prune only in-memory finished/errored job trackers; saved MP3s stay permanently in _tts_library."""
     now = time.time()
-    to_remove: list[tuple[str, str]] = []
     with _tts_jobs_lock:
-        finished = [
-            (jid, j)
-            for jid, j in _tts_jobs.items()
-            if j["status"] in ("done", "error", "canceled")
+        stale = [
+            jid for jid, j in _tts_jobs.items()
+            if j["status"] in ("done", "error", "canceled") and (now - j["updated_at"]) > 1800
         ]
-        finished.sort(key=lambda item: item[1]["updated_at"], reverse=True)
-        for idx, (jid, j) in enumerate(finished):
-            if idx >= 15 or (now - j["updated_at"]) > TTS_JOB_TTL_SECONDS:
-                to_remove.append((jid, j["job_dir"]))
-        for jid, _ in to_remove:
+        for jid in stale:
             _tts_jobs.pop(jid, None)
-    for _, jdir in to_remove:
-        shutil.rmtree(jdir, ignore_errors=True)
+
+
+def _load_saved_tts_meta(job_id: str) -> Optional[dict[str, Any]]:
+    if not _TTS_ID_RE.match(job_id):
+        return None
+    jdir = TTS_JOBS_ROOT / job_id
+    meta_file = jdir / "meta.json"
+    out_file = jdir / "output.mp3"
+    if not meta_file.exists() or not out_file.exists():
+        return None
+    try:
+        meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        meta["status"] = "done"
+        meta["job_dir"] = str(jdir)
+        meta["output_path"] = str(out_file)
+        meta["size_bytes"] = out_file.stat().st_size
+        return meta
+    except Exception:
+        return None
+
+
+def _save_tts_meta(job: dict[str, Any]) -> None:
+    jdir = Path(job["job_dir"])
+    persist = {
+        "id": job["id"],
+        "owner_id": job["owner_id"],
+        "owner_username": job.get("owner_username", ""),
+        "voice": job["voice"],
+        "voice_label": TTS_VOICES.get(job["voice"], job["voice"]),
+        "rate": job["rate"],
+        "char_count": job["char_count"],
+        "total_chunks": job["total_chunks"],
+        "completed_chunks": job["total_chunks"],
+        "size_bytes": job["size_bytes"],
+        "filename": job["filename"],
+        "preview": job.get("preview", ""),
+        "error": "",
+        "created_at": job["created_at"],
+        "updated_at": job["updated_at"],
+    }
+    (jdir / "meta.json").write_text(json.dumps(persist, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 async def _synthesize_chunk_to_file(text: str, voice: str, rate: str, out_path: Path) -> None:
@@ -1806,6 +1841,11 @@ async def _run_tts_job_worker(job_id: str, chunks: list[str], voice: str, rate: 
                 cur["status"] = "done"
                 cur["size_bytes"] = size_bytes
                 cur["updated_at"] = time.time()
+                snapshot = dict(cur)
+            else:
+                snapshot = None
+        if snapshot:
+            _save_tts_meta(snapshot)
     except asyncio.CancelledError:
         shutil.rmtree(job_dir, ignore_errors=True)
         with _tts_jobs_lock:
@@ -1825,13 +1865,18 @@ async def _run_tts_job_worker(job_id: str, chunks: list[str], voice: str, rate: 
 
 
 def _get_tts_job_for_user(job_id: str, user: dict[str, Any]) -> dict[str, Any]:
+    if not _TTS_ID_RE.match(job_id):
+        raise HTTPException(status_code=404, detail="Mã tác vụ giọng đọc không hợp lệ.")
     with _tts_jobs_lock:
         job = _tts_jobs.get(job_id)
-        if not job:
-            raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ giọng đọc.")
-        if job["owner_id"] != user["id"] and user.get("role") != "superadmin":
-            raise HTTPException(status_code=403, detail="Bạn không có quyền truy cập tác vụ này.")
-        return dict(job)
+        data = dict(job) if job else None
+    if not data:
+        data = _load_saved_tts_meta(job_id)
+    if not data:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ giọng đọc.")
+    if data["owner_id"] != user["id"] and user.get("role") != "superadmin":
+        raise HTTPException(status_code=403, detail="Bạn không có quyền truy cập tác vụ này.")
+    return data
 
 
 def _serialize_tts_job(job: dict[str, Any]) -> dict[str, Any]:
@@ -1843,6 +1888,7 @@ def _serialize_tts_job(job: dict[str, Any]) -> dict[str, Any]:
         "job_id": jid,
         "status": job["status"],
         "voice": job["voice"],
+        "voice_label": TTS_VOICES.get(job["voice"], job["voice"]),
         "rate": job["rate"],
         "char_count": job["char_count"],
         "total_chunks": job["total_chunks"],
@@ -1850,7 +1896,10 @@ def _serialize_tts_job(job: dict[str, Any]) -> dict[str, Any]:
         "percent": pct,
         "size_bytes": job["size_bytes"],
         "filename": job["filename"],
-        "error": job["error"],
+        "preview": job.get("preview", ""),
+        "owner_username": job.get("owner_username", ""),
+        "created_at": job.get("created_at", 0),
+        "error": job.get("error", ""),
         "audio_url": f"/api/tts/jobs/{jid}/audio" if job["status"] == "done" else None,
         "download_url": f"/api/tts/jobs/{jid}/audio?download=1" if job["status"] == "done" else None,
     }
@@ -1859,6 +1908,29 @@ def _serialize_tts_job(job: dict[str, Any]) -> dict[str, Any]:
 @app.get("/api/tts/voices")
 async def list_tts_voices(_: dict[str, Any] = Depends(require_user)):
     return {"voices": [{"id": k, "label": v} for k, v in TTS_VOICES.items()]}
+
+
+@app.get("/api/tts/library")
+async def list_tts_library(user: dict[str, Any] = Depends(require_user)):
+    items: list[dict[str, Any]] = []
+    total_bytes = 0
+    if TTS_JOBS_ROOT.exists():
+        for child in TTS_JOBS_ROOT.iterdir():
+            if not child.is_dir():
+                continue
+            meta = _load_saved_tts_meta(child.name)
+            if not meta:
+                continue
+            if meta["owner_id"] != user["id"] and user.get("role") != "superadmin":
+                continue
+            total_bytes += meta["size_bytes"]
+            items.append(_serialize_tts_job(meta))
+    items.sort(key=lambda x: x.get("created_at", 0), reverse=True)
+    return {
+        "items": items,
+        "count": len(items),
+        "total_mb": round(total_bytes / (1024 * 1024), 2),
+    }
 
 
 @app.post("/api/tts/jobs")
@@ -1876,11 +1948,13 @@ async def create_tts_job(payload: dict[str, Any] = Body(...), user: dict[str, An
     lang_prefix = voice.split("-")[0]
     filename = f"voice_{lang_prefix}_{ts}.mp3"
     out_path = job_dir / "output.mp3"
+    preview = " ".join(clean_text[:140].split())
 
     now = time.time()
     job = {
         "id": job_id,
         "owner_id": user["id"],
+        "owner_username": user.get("username", ""),
         "status": "running",
         "voice": voice,
         "rate": rate,
@@ -1889,6 +1963,7 @@ async def create_tts_job(payload: dict[str, Any] = Body(...), user: dict[str, An
         "completed_chunks": 0,
         "size_bytes": 0,
         "filename": filename,
+        "preview": preview,
         "job_dir": str(job_dir),
         "output_path": str(out_path),
         "error": "",
@@ -1901,6 +1976,17 @@ async def create_tts_job(payload: dict[str, Any] = Body(...), user: dict[str, An
 
     asyncio.create_task(_run_tts_job_worker(job_id, chunks, voice, rate))
     return _serialize_tts_job(job)
+
+
+@app.delete("/api/tts/jobs/{job_id}")
+async def delete_tts_job(job_id: str, user: dict[str, Any] = Depends(require_user)):
+    job = _get_tts_job_for_user(job_id, user)
+    with _tts_jobs_lock:
+        if job_id in _tts_jobs:
+            _tts_jobs[job_id]["cancel_requested"] = True
+            _tts_jobs.pop(job_id, None)
+    shutil.rmtree(Path(job["job_dir"]), ignore_errors=True)
+    return {"deleted": job_id}
 
 
 @app.get("/api/tts/jobs/{job_id}")
