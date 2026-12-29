@@ -1433,6 +1433,7 @@
                 </div>
                 <div class="vault-actions">
                   <button type="button" class="btn-sm" onclick="loadRecordingTranscript('${r.id}')">👁️ Xem chữ</button>
+                  ${r.has_audio && r.status !== 'recording' ? `<button type="button" class="btn-sm" style="background:rgba(99,102,241,0.18); border-color:rgba(99,102,241,0.45);" onclick="retranscribeRecording('${r.id}', '${escapeHtml(r.title).replace(/'/g, '&#39;')}')">🔄 Dịch lại</button>` : ''}
                   ${r.has_audio ? `<a class="btn-sm" href="/api/recordings/${r.id}/audio?download=1">⬇️ Tải audio (.ogg)</a>` : ''}
                   <a class="btn-sm" href="/api/recordings/${r.id}/export">📄 Tải .md</a>
                   <button type="button" class="btn-sm btn-danger" onclick="deleteRecording('${r.id}')">🗑️ Xóa</button>
@@ -1460,6 +1461,52 @@
       }
       persistCurrentTranscript();
       window.scrollTo({ top: 320, behavior: 'smooth' });
+    }
+
+    async function retranscribeRecording(recId, title) {
+      hideError();
+      const modelLabel = currentMode === 'local'
+        ? `${currentLocalModel}${currentPolishProvider !== 'off' ? ' + AI Polish (' + currentPolishProvider + ')' : ''}`
+        : currentMode.toUpperCase();
+      if (!confirm(`Chạy nhận dạng lại file "${title}" từ audio đã lưu trên VPS bằng cấu hình đang chọn (${modelLabel}, ngôn ngữ: ${currentLang})?\n\nKhông cần tải lại file; bản chữ mới sẽ cập nhật vào mục này khi chạy xong.`)) {
+        return;
+      }
+      if (currentMode !== 'local' && !getApiKey() && !serverHasKey[currentMode]) {
+        showError(`Vui lòng nhập ${currentMode.toUpperCase()} API Key trước (hoặc chọn Nội bộ VPS).`);
+        return;
+      }
+      try {
+        showProgress(`Đang khởi chạy nhận dạng lại "${title}" (${modelLabel})...`, 5);
+        const headers = { 'Content-Type': 'application/json' };
+        const key = getApiKey();
+        if (key) headers['X-Api-Key'] = key;
+        const resp = await fetch(`/api/recordings/${recId}/retranscribe`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            mode: currentMode,
+            source_lang: currentLang,
+            local_model: currentLocalModel,
+            hotwords: currentHotwords.trim(),
+            polish_provider: currentPolishProvider,
+            segment_sec: chunkSeconds,
+          }),
+        });
+        const raw = await resp.text();
+        let d = {};
+        try { d = JSON.parse(raw); } catch {
+          throw new Error(`HTTP ${resp.status} từ server`);
+        }
+        if (!resp.ok) throw new Error(d.detail || ('HTTP ' + resp.status));
+        viOutput.value = '';
+        enOutput.value = '';
+        attachToJob(d.job_id);
+        refreshJobs();
+        window.scrollTo({ top: 260, behavior: 'smooth' });
+      } catch (err) {
+        hideProgress();
+        showError('Không thể chạy dịch lại: ' + err.message);
+      }
     }
 
     async function deleteRecording(recId) {

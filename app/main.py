@@ -3,6 +3,7 @@ import base64
 import gc
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -608,6 +609,26 @@ def normalize_lang(lang: Optional[str]) -> str:
     return low
 
 
+_HALLUCINATION_PATTERNS = [
+    re.compile(r"hãy\s+subscribe\s+cho\s+kênh\s+[^\n.!?]{0,60}để\s+không\s+bỏ\s+lỡ\s+những\s+video\s+hấp\s+dẫn[.!?\s]*", re.IGNORECASE),
+    re.compile(r"subscribe\s+(?:to\s+)?(?:the\s+)?(?:ghiền\s+mì\s+gõ|la\s+la\s+school|lalaschool)[^\n.!?]{0,80}[.!?\s]*", re.IGNORECASE),
+    re.compile(r"đăng\s+ký\s+kênh\s+(?:để\s+)?(?:ủng\s+hộ|không\s+bỏ\s+lỡ)[^\n.!?]{0,60}[.!?\s]*", re.IGNORECASE),
+    re.compile(r"(?:^|\s)cảm\s+ơn\s+(?:các\s+bạn\s+)?đã\s+theo\s+dõi(?:\s+và\s+hẹn\s+gặp\s+lại)?[.!?\s]*$", re.IGNORECASE),
+    re.compile(r"(?:^|\s)chúc\s+các\s+bạn\s+xem\s+video\s+vui\s+vẻ[.!?\s]*$", re.IGNORECASE),
+    re.compile(r"(?:^|\s)thank(?:s|\s+you)\s+(?:so\s+much\s+)?for\s+watching[.!?\s]*$", re.IGNORECASE),
+]
+
+
+def _strip_whisper_hallucinations(text: str) -> str:
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return ""
+    for pat in _HALLUCINATION_PATTERNS:
+        cleaned = pat.sub(" ", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" \t\r\n-•·,;")
+    return cleaned
+
+
 def transcribe_local(
     wav_path: str,
     source_lang: str,
@@ -634,8 +655,11 @@ def transcribe_local(
         "condition_on_previous_text": False,
         "repetition_penalty": 1.1,
         "no_repeat_ngram_size": 3,
+        "no_speech_threshold": 0.6,
+        "log_prob_threshold": -1.0,
+        "compression_ratio_threshold": 2.2,
         "vad_filter": True,
-        "vad_parameters": {"min_silence_duration_ms": 400},
+        "vad_parameters": {"min_silence_duration_ms": 500, "threshold": 0.45},
     }
     if prompt:
         transcribe_kwargs["initial_prompt"] = prompt
@@ -653,6 +677,8 @@ def transcribe_local(
             original_text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
         detected = normalize_lang(getattr(info, "language", None) or lang_arg or source_lang)
         duration = float(getattr(info, "duration", 0.0) or 0.0)
+
+    original_text = _strip_whisper_hallucinations(original_text)
 
     engine_label = f"Local Whisper ({used_key}, {WHISPER_DEVICE}/{WHISPER_COMPUTE_TYPE})"
     if hw:
@@ -1179,10 +1205,12 @@ async def _run_job_worker(job_id: str, api_key: str):
         polish_provider = job.get("polish_provider", "off")
         segment_sec = int(job["segment_sec"])
         save_to_vault = bool(job.get("save_to_vault", True))
+        retranscribe_rec_id = (job.get("retranscribe_rec_id") or "").strip()
         filename = job["filename"]
 
     started = time.perf_counter()
-    rec_id: Optional[str] = None
+    rec_id: Optional[str] = retranscribe_rec_id or None
+    is_retranscribe = bool(retranscribe_rec_id)
     try:
         chunks_dir = job_dir / "chunks"
         chunks_dir.mkdir(parents=True, exist_ok=True)
@@ -1190,8 +1218,8 @@ async def _run_job_worker(job_id: str, api_key: str):
             split_audio_to_wav_segments, str(raw_path), chunks_dir, segment_sec
         )
 
-        # Save a compact Opus 32kbps archive copy to VPS vault if enabled, then delete raw upload
-        if save_to_vault:
+        # Save a compact Opus 32kbps archive copy to VPS vault for new uploads (never overwrite/delete original audio on re-transcribe)
+        if not is_retranscribe and save_to_vault:
             rec_id = f"up_{uuid.uuid4().hex[:10]}"
             rec_dir = _recording_dir(rec_id)
             rec_dir.mkdir(parents=True, exist_ok=True)
@@ -1211,11 +1239,12 @@ async def _run_job_worker(job_id: str, api_key: str):
             _save_recording_meta(rec_dir, meta)
             await asyncio.to_thread(encode_to_opus_ogg, str(raw_path), str(rec_dir / "meeting.ogg"))
 
-        try:
-            if raw_path.exists():
-                raw_path.unlink()
-        except OSError:
-            pass
+        if not is_retranscribe:
+            try:
+                if raw_path.exists():
+                    raw_path.unlink()
+            except OSError:
+                pass
 
         with _jobs_lock:
             job = _jobs.get(job_id)
@@ -1224,7 +1253,7 @@ async def _run_job_worker(job_id: str, api_key: str):
                     job["status"] = "cancelled"
                     job["updated_at"] = time.time()
                 _delete_job_files(job_id)
-                if rec_id:
+                if rec_id and not is_retranscribe:
                     shutil.rmtree(_recording_dir(rec_id), ignore_errors=True)
                 return
             job["status"] = "processing"
@@ -1240,7 +1269,7 @@ async def _run_job_worker(job_id: str, api_key: str):
                         job["status"] = "cancelled"
                         job["updated_at"] = time.time()
                     _delete_job_files(job_id)
-                    if rec_id:
+                    if rec_id and not is_retranscribe:
                         shutil.rmtree(_recording_dir(rec_id), ignore_errors=True)
                     return
 
@@ -1286,7 +1315,7 @@ async def _run_job_worker(job_id: str, api_key: str):
                 job["elapsed_sec"] = round(time.perf_counter() - started, 2)
                 job["updated_at"] = time.time()
 
-            if rec_id:
+            if rec_id and not is_retranscribe:
                 rec_dir = _recording_dir(rec_id)
                 with _rec_lock:
                     meta = _load_recording_meta(rec_dir)
@@ -1302,13 +1331,25 @@ async def _run_job_worker(job_id: str, api_key: str):
         _delete_job_files(job_id)
         if rec_id:
             rec_dir = _recording_dir(rec_id)
+            with _jobs_lock:
+                final_job = _jobs.get(job_id) or {}
+                final_segs = list(final_job.get("segments") or [])
+                final_engine = final_job.get("engine") or mode
             with _rec_lock:
                 meta = _load_recording_meta(rec_dir)
                 if meta:
+                    if is_retranscribe:
+                        meta["segments"] = final_segs
+                        meta["mode"] = mode
+                        meta["engine"] = final_engine
+                        meta["duration_sec"] = round(
+                            sum(float(s.get("duration_sec") or 0.0) for s in final_segs), 2
+                        ) or meta.get("duration_sec", 0.0)
                     meta["status"] = "completed"
                     meta["updated_at"] = time.time()
                     _save_recording_meta(rec_dir, meta)
-            enforce_vault_quota(protect_id=rec_id)
+            if not is_retranscribe:
+                enforce_vault_quota(protect_id=rec_id)
 
         with _jobs_lock:
             job = _jobs.get(job_id)
@@ -1318,7 +1359,7 @@ async def _run_job_worker(job_id: str, api_key: str):
                 job["updated_at"] = time.time()
     except Exception as exc:
         _delete_job_files(job_id)
-        if rec_id:
+        if rec_id and not is_retranscribe:
             shutil.rmtree(_recording_dir(rec_id), ignore_errors=True)
         msg = exc.detail if isinstance(exc, HTTPException) else str(exc)
         with _jobs_lock:
@@ -1673,6 +1714,79 @@ async def export_recording_markdown(rec_id: str, _: dict[str, Any] = Depends(req
         "\n".join(lines),
         headers={"Content-Disposition": f'attachment; filename="{safe_title}_bilingual.md"'},
     )
+
+
+@app.post("/api/recordings/{rec_id}/retranscribe")
+async def retranscribe_recording(
+    rec_id: str,
+    payload: dict[str, Any] = Body(default={}),
+    x_api_key: Optional[str] = Header(default=None),
+    _: dict[str, Any] = Depends(require_user),
+):
+    rec_dir = _recording_dir(rec_id)
+    meta = _load_recording_meta(rec_dir)
+    if not meta:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bản ghi.")
+    audio_path = rec_dir / "meeting.ogg"
+    if not audio_path.exists():
+        raise HTTPException(status_code=400, detail="Bản ghi này chưa có file audio lưu trên ổ cứng.")
+
+    mode = str(payload.get("mode") or "local").strip().lower()
+    if mode not in ("local", "groq", "gemini"):
+        mode = "local"
+    source_lang = str(payload.get("source_lang") or "auto").strip().lower()
+    if source_lang not in ("auto", "vi", "en"):
+        source_lang = "auto"
+    local_model = str(payload.get("local_model") or "").strip()
+    hotwords = str(payload.get("hotwords") or "").strip()
+    initial_prompt = str(payload.get("initial_prompt") or "").strip()
+    polish_provider = str(payload.get("polish_provider") or "off").strip().lower()
+    segment_sec = max(60, min(300, int(payload.get("segment_sec") or DEFAULT_SEGMENT_SECONDS)))
+
+    api_key = (x_api_key or "").strip()
+    if mode == "groq" and not (api_key or DEFAULT_GROQ_KEY):
+        raise HTTPException(status_code=400, detail="Thiếu Groq API Key.")
+    if mode == "gemini" and not (api_key or DEFAULT_GEMINI_KEY):
+        raise HTTPException(status_code=400, detail="Thiếu Gemini API Key.")
+
+    cleanup_stale_jobs(force_all_finished=False)
+    job_id = uuid.uuid4().hex[:12]
+    job_dir = JOBS_ROOT / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    job = {
+        "id": job_id,
+        "filename": f"{meta.get('title', rec_id)} (Dịch lại)",
+        "mode": mode,
+        "source_lang": source_lang,
+        "local_model": local_model,
+        "hotwords": hotwords,
+        "initial_prompt": initial_prompt,
+        "polish_provider": polish_provider,
+        "segment_sec": segment_sec,
+        "save_to_vault": False,
+        "retranscribe_rec_id": rec_id,
+        "recording_id": rec_id,
+        "status": "splitting",
+        "total_chunks": 0,
+        "completed_chunks": 0,
+        "uploaded_bytes": audio_path.stat().st_size,
+        "job_dir": str(job_dir),
+        "raw_path": str(audio_path),
+        "segments": [],
+        "engine": "",
+        "detected_language": "",
+        "elapsed_sec": 0.0,
+        "error": "",
+        "cancel_requested": False,
+        "created_at": now,
+        "updated_at": now,
+    }
+    with _jobs_lock:
+        _jobs[job_id] = job
+
+    asyncio.create_task(_run_job_worker(job_id, api_key))
+    return {"job_id": job_id, "recording_id": rec_id, "status": "splitting"}
 
 
 @app.delete("/api/recordings/{rec_id}")
