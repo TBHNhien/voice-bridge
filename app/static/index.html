@@ -373,7 +373,7 @@
       </div>
 
       <div class="api-key-box" id="localGpuBox">
-        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap:12px;">
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:12px;">
           <div>
             <label class="field-label" for="localModelSelect">Model Whisper nội bộ (GPU / CPU)</label>
             <select class="text-input" id="localModelSelect" style="width:100%;">
@@ -381,6 +381,15 @@
               <option value="erax-wow-turbo">EraX-WoW-Turbo v1.1 (Chuyên Việt–Anh · Siêu nhanh)</option>
               <option value="phowhisper-large">VinAI PhoWhisper-large (Chuyên Tiếng Việt 3 miền)</option>
               <option value="large-v3-turbo">Whisper large-v3-turbo (Nhanh x2.5 · Đa ngôn ngữ)</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="polishProviderSelect">✨ Hậu xử lý sửa chính tả AI (Cấp 3)</label>
+            <select class="text-input" id="polishProviderSelect" style="width:100%;">
+              <option value="auto">✨ Tự động (Groq &lt;1s → Gemini)</option>
+              <option value="groq">⚡ Groq LLM (Llama 3.3 70B)</option>
+              <option value="gemini">💎 Google Gemini Flash</option>
+              <option value="off">Tắt (Chỉ dùng Whisper thuần)</option>
             </select>
           </div>
           <div>
@@ -447,6 +456,7 @@
           <span class="badge" id="metaEngine" style="display:none;"></span>
         </div>
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button type="button" class="btn-sm" id="polishNowBtn" style="background:rgba(99,102,241,0.18); border-color:rgba(99,102,241,0.45);">✨ AI Sửa chính tả &amp; Chia đoạn</button>
           <button type="button" class="btn-sm" id="exportLocalBtn">💾 Tải biên bản (.md)</button>
           <button type="button" class="btn-sm btn-danger" id="clearSessionBtn">🗑️ Xóa khung chữ hiện tại</button>
         </div>
@@ -584,6 +594,7 @@
     let currentMode = localStorage.getItem('vb_mode') || 'local';
     let currentLang = localStorage.getItem('vb_lang') || 'auto';
     let currentLocalModel = localStorage.getItem('vb_local_model') || 'large-v3';
+    let currentPolishProvider = localStorage.getItem('vb_polish_provider') || 'auto';
     let currentHotwords = localStorage.getItem('vb_hotwords') || '';
     let chunkSeconds = parseInt(localStorage.getItem('vb_chunk_sec') || '120', 10);
     let serverHasKey = { groq: false, gemini: false };
@@ -615,6 +626,7 @@
     const liveDraftEl = document.getElementById('liveDraft');
     const localGpuBox = document.getElementById('localGpuBox');
     const localModelSelect = document.getElementById('localModelSelect');
+    const polishProviderSelect = document.getElementById('polishProviderSelect');
     const hotwordsInput = document.getElementById('hotwordsInput');
     const apiKeyBox = document.getElementById('apiKeyBox');
     const apiKeyLabel = document.getElementById('apiKeyLabel');
@@ -881,6 +893,7 @@
         apiKeyBox.classList.remove('show');
         localGpuBox.classList.add('show');
         localModelSelect.value = currentLocalModel;
+        polishProviderSelect.value = currentPolishProvider;
         hotwordsInput.value = currentHotwords;
       } else {
         localGpuBox.classList.remove('show');
@@ -925,6 +938,51 @@
     localModelSelect.addEventListener('change', () => {
       currentLocalModel = localModelSelect.value;
       localStorage.setItem('vb_local_model', currentLocalModel);
+    });
+    polishProviderSelect.addEventListener('change', () => {
+      currentPolishProvider = polishProviderSelect.value;
+      localStorage.setItem('vb_polish_provider', currentPolishProvider);
+    });
+    document.getElementById('polishNowBtn').addEventListener('click', async () => {
+      hideError();
+      const viText = viOutput.value.trim();
+      const enText = enOutput.value.trim();
+      if (!viText && !enText) {
+        showError('Chưa có văn bản trong khung để AI sửa chính tả.');
+        return;
+      }
+      const btn = document.getElementById('polishNowBtn');
+      const oldLabel = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '⏳ AI đang sửa chính tả...';
+      try {
+        const prov = currentPolishProvider === 'off' ? 'auto' : currentPolishProvider;
+        const r = await fetch('/api/polish', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            vi: viText,
+            en: enText,
+            hotwords: currentHotwords.trim(),
+            provider: prov,
+          }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.detail || ('HTTP ' + r.status));
+        if (d.vi) viOutput.value = d.vi;
+        if (d.en) enOutput.value = d.en;
+        const engEl = document.getElementById('metaEngine');
+        engEl.style.display = 'inline-block';
+        engEl.textContent = `✨ AI Polish (${d.provider}) · ${d.elapsed_sec}s`;
+        persistCurrentTranscript();
+        btn.textContent = `✅ Đã làm đẹp (${d.elapsed_sec}s)`;
+        setTimeout(() => { btn.textContent = oldLabel; }, 2200);
+      } catch (err) {
+        showError('Lỗi AI sửa chính tả: ' + err.message);
+        btn.textContent = oldLabel;
+      } finally {
+        btn.disabled = false;
+      }
     });
     hotwordsInput.addEventListener('input', () => {
       currentHotwords = hotwordsInput.value;
@@ -1055,6 +1113,7 @@
         fd.append('source_lang', currentLang);
         if (currentMode === 'local') {
           fd.append('local_model', currentLocalModel);
+          fd.append('polish_provider', currentPolishProvider);
           if (currentHotwords.trim()) fd.append('hotwords', currentHotwords.trim());
         }
         if (item.recId) fd.append('recording_id', item.recId);
@@ -1206,6 +1265,7 @@
         initFd.append('source_lang', currentLang);
         if (currentMode === 'local') {
           initFd.append('local_model', currentLocalModel);
+          initFd.append('polish_provider', currentPolishProvider);
           if (currentHotwords.trim()) initFd.append('hotwords', currentHotwords.trim());
         }
         initFd.append('segment_sec', String(chunkSeconds));

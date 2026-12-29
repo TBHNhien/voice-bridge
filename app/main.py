@@ -871,6 +871,180 @@ async def transcribe_gemini(wav_path: str, source_lang: str, api_key: str) -> di
     }
 
 
+async def _call_groq_chat(api_key: str, system_prompt: str, user_text: str, json_mode: bool = False) -> tuple[str, str]:
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    async with httpx.AsyncClient(timeout=45.0) as client:
+        for model_name in ("llama-3.3-70b-versatile", "openai/gpt-oss-120b", "openai/gpt-oss-20b"):
+            body: dict[str, Any] = {
+                "model": model_name,
+                "temperature": 0.1,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_text},
+                ],
+            }
+            if json_mode:
+                body["response_format"] = {"type": "json_object"}
+            try:
+                r = await client.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers=headers,
+                    json=body,
+                )
+                if r.status_code == 200:
+                    content = (r.json()["choices"][0]["message"]["content"] or "").strip()
+                    if content:
+                        return content, f"Groq/{model_name}"
+            except Exception:
+                continue
+    return "", ""
+
+
+async def _call_gemini_chat(api_key: str, system_prompt: str, user_text: str, json_mode: bool = False) -> tuple[str, str]:
+    gen_cfg: dict[str, Any] = {"temperature": 0.1}
+    if json_mode:
+        gen_cfg["responseMimeType"] = "application/json"
+    body = {
+        "system_instruction": {"parts": [{"text": system_prompt}]},
+        "contents": [{"parts": [{"text": user_text}]}],
+        "generationConfig": gen_cfg,
+    }
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        for gem_model in ("gemini-2.5-flash", "gemini-flash-latest", "gemini-3-flash-preview"):
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{gem_model}:generateContent"
+            try:
+                r = await client.post(
+                    url,
+                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                    json=body,
+                )
+                if r.status_code == 200:
+                    cands = r.json().get("candidates") or []
+                    if cands:
+                        parts = cands[0].get("content", {}).get("parts") or []
+                        txt = "".join(p.get("text", "") for p in parts).strip()
+                        if txt:
+                            return txt, f"Gemini/{gem_model}"
+            except Exception:
+                continue
+    return "", ""
+
+
+def _parse_json_object(raw: str) -> dict[str, Any]:
+    s = (raw or "").strip()
+    if s.startswith("```"):
+        s = s.strip("`")
+        if s.lower().startswith("json"):
+            s = s[4:].strip()
+    start = s.find("{")
+    end = s.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        s = s[start : end + 1]
+    return json.loads(s)
+
+
+async def polish_bilingual_with_llm(
+    raw_text: str,
+    detected_lang: str,
+    hotwords: str = "",
+    provider: str = "auto",
+    groq_key: str = "",
+    gemini_key: str = "",
+    format_paragraphs: bool = False,
+) -> tuple[str, str, str]:
+    """
+    Level 3 AI Context Polish:
+    Fixes ASR phonetic/spelling errors (including Vietnamese-English code-switching),
+    restores punctuation & capitalization, and produces clean bilingual VI + EN text.
+    Returns (vi_text, en_text, used_provider_label). Returns ("", "", "") on skip/failure.
+    """
+    text = (raw_text or "").strip()
+    prov = (provider or "off").strip().lower()
+    if not text or prov in ("off", "none", "false", "0"):
+        return "", "", ""
+
+    g_key = (groq_key or DEFAULT_GROQ_KEY).strip()
+    gem_key = (gemini_key or DEFAULT_GEMINI_KEY).strip()
+    hw = (hotwords or DEFAULT_WHISPER_HOTWORDS).strip()[:500]
+
+    glossary_hint = f"\nDomain glossary / proper nouns to prefer when phonetically similar: {hw}." if hw else ""
+    para_hint = (
+        " Split into clean, readable paragraphs and preserve any [HH:MM] or [MM:SS] timestamps at line starts."
+        if format_paragraphs
+        else " Keep it concise and preserve any timestamps if present."
+    )
+
+    system_prompt = (
+        "You are an expert Vietnamese-English speech transcript editor (ASR post-processor). "
+        "Fix phonetic misrecognitions, Vietnamese diacritics/spelling errors, and Vietnamese-English "
+        "technical code-switching errors (e.g., 'cóc thực' -> 'code thực', 'căng bản' -> 'căn bản', "
+        "'Inherting' -> 'Inheritance') strictly according to context. "
+        "Add proper punctuation and capitalization. NEVER invent facts or omit meaning."
+        f"{para_hint}{glossary_hint} "
+        "Return STRICT valid JSON only with exactly two string keys: "
+        '{"vi": "<cleaned natural Vietnamese>", "en": "<accurate natural English translation>"}.'
+    )
+    user_payload = f"[Detected language: {detected_lang or 'vi'}]\n{text}"
+
+    order: list[str] = []
+    if prov == "groq":
+        order = ["groq"]
+    elif prov == "gemini":
+        order = ["gemini"]
+    else:
+        order = ["groq", "gemini"]
+
+    for p in order:
+        raw_out, used_label = "", ""
+        if p == "groq" and g_key:
+            raw_out, used_label = await _call_groq_chat(g_key, system_prompt, user_payload, json_mode=True)
+        elif p == "gemini" and gem_key:
+            raw_out, used_label = await _call_gemini_chat(gem_key, system_prompt, user_payload, json_mode=True)
+        if raw_out:
+            try:
+                parsed = _parse_json_object(raw_out)
+                vi_clean = (parsed.get("vi") or "").strip()
+                en_clean = (parsed.get("en") or "").strip()
+                if vi_clean or en_clean:
+                    return vi_clean, en_clean, used_label
+            except Exception:
+                continue
+    return "", "", ""
+
+
+def _split_text_for_polish(text: str, max_chars: int = 3800) -> list[str]:
+    if len(text) <= max_chars:
+        return [text]
+    blocks = text.split("\n\n")
+    chunks: list[str] = []
+    cur = ""
+    for b in blocks:
+        b = b.strip()
+        if not b:
+            continue
+        if len(cur) + len(b) + 2 <= max_chars:
+            cur = f"{cur}\n\n{b}" if cur else b
+        else:
+            if cur:
+                chunks.append(cur)
+            if len(b) <= max_chars:
+                cur = b
+            else:
+                lines = b.splitlines()
+                sub = ""
+                for ln in lines:
+                    if len(sub) + len(ln) + 1 <= max_chars:
+                        sub = f"{sub}\n{ln}" if sub else ln
+                    else:
+                        if sub:
+                            chunks.append(sub)
+                        sub = ln
+                cur = sub
+    if cur:
+        chunks.append(cur)
+    return chunks or [text]
+
+
 async def process_wav_by_mode(
     wav_path: str,
     mode: str,
@@ -879,6 +1053,7 @@ async def process_wav_by_mode(
     local_model: str = "",
     hotwords: str = "",
     initial_prompt: str = "",
+    polish_provider: str = "off",
 ) -> dict:
     if mode == "groq":
         key = api_key or DEFAULT_GROQ_KEY
@@ -896,7 +1071,24 @@ async def process_wav_by_mode(
                 detail="Vui lòng nhập Gemini API Key (hoặc chuyển sang chế độ Nội bộ VPS).",
             )
         return await transcribe_gemini(wav_path, source_lang, key)
-    return await asyncio.to_thread(transcribe_local, wav_path, source_lang, local_model, hotwords, initial_prompt)
+
+    res = await asyncio.to_thread(transcribe_local, wav_path, source_lang, local_model, hotwords, initial_prompt)
+    raw_orig = (res.get("original_text") or "").strip()
+    if raw_orig and polish_provider not in ("", "off", "none"):
+        vi_p, en_p, used_llm = await polish_bilingual_with_llm(
+            raw_orig,
+            res.get("detected_language", source_lang),
+            hotwords=hotwords,
+            provider=polish_provider,
+            format_paragraphs=False,
+        )
+        if used_llm:
+            if vi_p:
+                res["vi"] = vi_p
+            if en_p:
+                res["en"] = en_p
+            res["engine"] = f"{res.get('engine', 'Local Whisper')} + AI Polish ({used_llm})"
+    return res
 
 
 # ================= TEMP JOB CLEANUP =================
@@ -984,6 +1176,7 @@ async def _run_job_worker(job_id: str, api_key: str):
         local_model = job.get("local_model", "")
         hotwords = job.get("hotwords", "")
         initial_prompt = job.get("initial_prompt", "")
+        polish_provider = job.get("polish_provider", "off")
         segment_sec = int(job["segment_sec"])
         save_to_vault = bool(job.get("save_to_vault", True))
         filename = job["filename"]
@@ -1057,7 +1250,14 @@ async def _run_job_worker(job_id: str, api_key: str):
 
             try:
                 res = await process_wav_by_mode(
-                    str(chunk_path), mode, source_lang, api_key, local_model, hotwords, initial_prompt
+                    str(chunk_path),
+                    mode,
+                    source_lang,
+                    api_key,
+                    local_model,
+                    hotwords,
+                    initial_prompt,
+                    polish_provider,
                 )
             finally:
                 try:
@@ -1516,6 +1716,7 @@ async def transcribe(
     local_model: str = Form(""),
     hotwords: str = Form(""),
     initial_prompt: str = Form(""),
+    polish_provider: str = Form("off"),
     recording_id: str = Form(""),
     segment_label: str = Form(""),
     x_api_key: Optional[str] = Header(default=None),
@@ -1547,6 +1748,7 @@ async def transcribe(
             local_model.strip(),
             hotwords.strip(),
             initial_prompt.strip(),
+            polish_provider.strip().lower(),
         )
 
         if recording_id.strip():
@@ -1568,6 +1770,65 @@ async def transcribe(
 
 # ----- CHUNKED LARGE FILE UPLOAD JOBS -----
 
+@app.post("/api/polish")
+async def polish_transcript_endpoint(
+    payload: dict[str, Any] = Body(...),
+    _: dict[str, Any] = Depends(require_user),
+):
+    started = time.perf_counter()
+    vi_in = (payload.get("vi") or "").strip()
+    en_in = (payload.get("en") or "").strip()
+    hotwords = (payload.get("hotwords") or "").strip()
+    provider = (payload.get("provider") or "auto").strip().lower()
+    if provider in ("off", "none", ""):
+        provider = "auto"
+
+    source_text = vi_in or en_in
+    if not source_text:
+        raise HTTPException(status_code=400, detail="Chưa có nội dung văn bản để AI sửa chính tả.")
+    if len(source_text) > 120000:
+        raise HTTPException(status_code=413, detail="Văn bản vượt quá 120.000 ký tự.")
+    if provider == "groq" and not DEFAULT_GROQ_KEY:
+        raise HTTPException(status_code=400, detail="Server chưa cấu hình GROQ_API_KEY.")
+    if provider == "gemini" and not DEFAULT_GEMINI_KEY:
+        raise HTTPException(status_code=400, detail="Server chưa cấu hình GEMINI_API_KEY.")
+    if not DEFAULT_GROQ_KEY and not DEFAULT_GEMINI_KEY:
+        raise HTTPException(status_code=400, detail="Server chưa cấu hình GROQ_API_KEY hoặc GEMINI_API_KEY.")
+
+    detected = "vi" if vi_in else "en"
+    chunks = _split_text_for_polish(source_text, max_chars=3800)
+    vi_parts: list[str] = []
+    en_parts: list[str] = []
+    used_label = ""
+
+    for ch in chunks:
+        v_clean, e_clean, lbl = await polish_bilingual_with_llm(
+            ch,
+            detected,
+            hotwords=hotwords,
+            provider=provider,
+            format_paragraphs=True,
+        )
+        if not lbl:
+            vi_parts.append(ch if detected == "vi" else "")
+            en_parts.append(ch if detected == "en" else "")
+        else:
+            used_label = lbl
+            vi_parts.append(v_clean or ch)
+            en_parts.append(e_clean or "")
+
+    if not used_label:
+        raise HTTPException(status_code=502, detail="Không thể gọi AI LLM lúc này (Groq/Gemini đều lỗi hoặc hết quota).")
+
+    return {
+        "vi": "\n\n".join(p for p in vi_parts if p).strip(),
+        "en": "\n\n".join(p for p in en_parts if p).strip(),
+        "provider": used_label,
+        "chunks": len(chunks),
+        "elapsed_sec": round(time.perf_counter() - started, 2),
+    }
+
+
 @app.post("/api/jobs/init")
 async def init_job(
     filename: str = Form(...),
@@ -1576,6 +1837,7 @@ async def init_job(
     local_model: str = Form(""),
     hotwords: str = Form(""),
     initial_prompt: str = Form(""),
+    polish_provider: str = Form("off"),
     segment_sec: int = Form(DEFAULT_SEGMENT_SECONDS),
     save_to_vault: bool = Form(True),
     _: dict[str, Any] = Depends(require_user),
@@ -1597,6 +1859,7 @@ async def init_job(
         "local_model": local_model.strip(),
         "hotwords": hotwords.strip(),
         "initial_prompt": initial_prompt.strip(),
+        "polish_provider": polish_provider.strip().lower(),
         "segment_sec": segment_sec,
         "save_to_vault": save_to_vault,
         "recording_id": "",
