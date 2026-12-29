@@ -1272,21 +1272,45 @@
         initFd.append('save_to_vault', 'true');
 
         const initResp = await fetch('/api/jobs/init', { method: 'POST', body: initFd });
-        const initData = await initResp.json();
+        const initRaw = await initResp.text();
+        let initData = {};
+        try { initData = JSON.parse(initRaw); } catch {
+          throw new Error(`Server trả về HTTP ${initResp.status} (không phải JSON — mạng/Cloudflare tạm gián đoạn)`);
+        }
         if (!initResp.ok) throw new Error(initData.detail || 'Không khởi tạo được job');
         const jobId = initData.job_id;
 
-        const PART_SIZE = 20 * 1024 * 1024;
+        const PART_SIZE = 4 * 1024 * 1024;
         const totalParts = Math.max(1, Math.ceil(file.size / PART_SIZE));
         for (let i = 0; i < totalParts; i++) {
           const slice = file.slice(i * PART_SIZE, Math.min(file.size, (i + 1) * PART_SIZE));
-          const partFd = new FormData();
-          partFd.append('part', slice, `part_${i}.bin`);
           const pct = Math.round(((i + 0.5) / totalParts) * 100);
-          showProgress(`Đang tải file lên VPS (phần ${i + 1}/${totalParts} — ${(file.size / 1048576).toFixed(1)} MB)...`, pct);
-          const partResp = await fetch(`/api/jobs/${jobId}/part`, { method: 'POST', body: partFd });
-          const partData = await partResp.json();
-          if (!partResp.ok) throw new Error(partData.detail || 'Lỗi tải phần file');
+          let uploadedOk = false;
+          let lastErr = '';
+          for (let attempt = 1; attempt <= 4; attempt++) {
+            try {
+              showProgress(
+                `Đang tải file lên VPS (phần ${i + 1}/${totalParts}${attempt > 1 ? ` · thử lại ${attempt}/4` : ''} — ${(file.size / 1048576).toFixed(1)} MB)...`,
+                pct
+              );
+              const partFd = new FormData();
+              partFd.append('part', slice, `part_${i}.bin`);
+              partFd.append('part_index', String(i));
+              const partResp = await fetch(`/api/jobs/${jobId}/part`, { method: 'POST', body: partFd });
+              const partRaw = await partResp.text();
+              let partData = {};
+              try { partData = JSON.parse(partRaw); } catch {
+                throw new Error(`HTTP ${partResp.status} từ Cloudflare/Server khi tải phần ${i + 1}`);
+              }
+              if (!partResp.ok) throw new Error(partData.detail || `Lỗi tải phần ${i + 1} (HTTP ${partResp.status})`);
+              uploadedOk = true;
+              break;
+            } catch (e) {
+              lastErr = e.message || String(e);
+              if (attempt < 4) await new Promise(r => setTimeout(r, attempt * 1500));
+            }
+          }
+          if (!uploadedOk) throw new Error(`Tải phần ${i + 1}/${totalParts} thất bại sau 4 lần thử: ${lastErr}`);
         }
 
         const headers = {};

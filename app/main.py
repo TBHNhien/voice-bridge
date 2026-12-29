@@ -1884,33 +1884,61 @@ async def init_job(
 
 
 @app.post("/api/jobs/{job_id}/part")
-async def upload_job_part(job_id: str, part: UploadFile = File(...), _: dict[str, Any] = Depends(require_user)):
+async def upload_job_part(
+    job_id: str,
+    part: UploadFile = File(...),
+    part_index: int = Form(-1),
+    _: dict[str, Any] = Depends(require_user),
+):
     with _jobs_lock:
         job = _jobs.get(job_id)
         if not job or job["status"] != "uploading":
             raise HTTPException(status_code=404, detail="Job không tồn tại hoặc không ở trạng thái tải lên.")
         raw_path = Path(job["raw_path"])
+        job_dir = Path(job["job_dir"])
         current_size = job["uploaded_bytes"]
 
     data = await part.read()
     if len(data) > MAX_PART_BYTES:
         raise HTTPException(status_code=413, detail="Mỗi phần tải lên tối đa 25 MB.")
-    if current_size + len(data) > MAX_JOB_TOTAL_BYTES:
-        _delete_job_files(job_id)
+
+    if part_index >= 0:
+        parts_dir = job_dir / "parts"
+        parts_dir.mkdir(parents=True, exist_ok=True)
+        part_file = parts_dir / f"part_{part_index:06d}.bin"
+        prev_len = part_file.stat().st_size if part_file.exists() else 0
+        if current_size - prev_len + len(data) > MAX_JOB_TOTAL_BYTES:
+            _delete_job_files(job_id)
+            with _jobs_lock:
+                _jobs.pop(job_id, None)
+            raise HTTPException(status_code=413, detail="File vượt quá giới hạn 350 MB.")
+        tmp_part = parts_dir / f"part_{part_index:06d}.tmp"
+        with open(tmp_part, "wb") as f:
+            f.write(data)
+        tmp_part.replace(part_file)
         with _jobs_lock:
-            _jobs.pop(job_id, None)
-        raise HTTPException(status_code=413, detail="File vượt quá giới hạn 350 MB.")
-
-    with open(raw_path, "ab") as f:
-        f.write(data)
-
-    with _jobs_lock:
-        if job_id in _jobs:
-            _jobs[job_id]["uploaded_bytes"] += len(data)
-            _jobs[job_id]["updated_at"] = time.time()
-            total = _jobs[job_id]["uploaded_bytes"]
-        else:
-            total = current_size + len(data)
+            if job_id in _jobs:
+                _jobs[job_id]["uploaded_bytes"] = current_size - prev_len + len(data)
+                _jobs[job_id]["use_parts_dir"] = True
+                _jobs[job_id]["updated_at"] = time.time()
+                total = _jobs[job_id]["uploaded_bytes"]
+            else:
+                total = current_size - prev_len + len(data)
+    else:
+        if current_size + len(data) > MAX_JOB_TOTAL_BYTES:
+            _delete_job_files(job_id)
+            with _jobs_lock:
+                _jobs.pop(job_id, None)
+            raise HTTPException(status_code=413, detail="File vượt quá giới hạn 350 MB.")
+        with open(raw_path, "ab") as f:
+            f.write(data)
+        with _jobs_lock:
+            if job_id in _jobs:
+                _jobs[job_id]["uploaded_bytes"] += len(data)
+                _jobs[job_id]["updated_at"] = time.time()
+                total = _jobs[job_id]["uploaded_bytes"]
+            else:
+                total = current_size + len(data)
 
     return {"job_id": job_id, "uploaded_bytes": total}
 
@@ -1926,12 +1954,26 @@ async def start_job(job_id: str, x_api_key: Optional[str] = Header(default=None)
         if job["uploaded_bytes"] <= 0:
             raise HTTPException(status_code=400, detail="Chưa có dữ liệu file nào được tải lên.")
         mode = job["mode"]
+        use_parts_dir = bool(job.get("use_parts_dir"))
+        job_dir = Path(job["job_dir"])
+        raw_path = Path(job["raw_path"])
 
     api_key = (x_api_key or "").strip()
     if mode == "groq" and not (api_key or DEFAULT_GROQ_KEY):
         raise HTTPException(status_code=400, detail="Thiếu Groq API Key.")
     if mode == "gemini" and not (api_key or DEFAULT_GEMINI_KEY):
         raise HTTPException(status_code=400, detail="Thiếu Gemini API Key.")
+
+    if use_parts_dir:
+        parts_dir = job_dir / "parts"
+        part_files = sorted(parts_dir.glob("part_*.bin"))
+        if not part_files:
+            raise HTTPException(status_code=400, detail="Không tìm thấy các phần file đã tải lên.")
+        with open(raw_path, "wb") as out_f:
+            for pf in part_files:
+                with open(pf, "rb") as in_f:
+                    shutil.copyfileobj(in_f, out_f, length=1024 * 1024)
+        shutil.rmtree(parts_dir, ignore_errors=True)
 
     asyncio.create_task(_run_job_worker(job_id, api_key))
     return {"job_id": job_id, "status": "splitting"}
