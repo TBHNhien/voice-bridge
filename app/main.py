@@ -40,6 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = APP_DIR / "static"
 
 WHISPER_MODEL_NAME = os.getenv("WHISPER_MODEL", "small")
+WHISPER_DEVICE = os.getenv("WHISPER_DEVICE", "cpu").strip().lower()
 WHISPER_COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE_TYPE", "int8")
 WHISPER_CPU_THREADS = int(os.getenv("WHISPER_CPU_THREADS", "2"))
 DEFAULT_GROQ_KEY = os.getenv("GROQ_API_KEY", "").strip()
@@ -86,12 +87,31 @@ def get_whisper_model():
         if _whisper_model is None:
             from faster_whisper import WhisperModel
 
-            _whisper_model = WhisperModel(
-                WHISPER_MODEL_NAME,
-                device="cpu",
-                compute_type=WHISPER_COMPUTE_TYPE,
-                cpu_threads=WHISPER_CPU_THREADS,
-            )
+            try:
+                if WHISPER_DEVICE == "cuda":
+                    _whisper_model = WhisperModel(
+                        WHISPER_MODEL_NAME,
+                        device="cuda",
+                        compute_type=WHISPER_COMPUTE_TYPE,
+                    )
+                else:
+                    _whisper_model = WhisperModel(
+                        WHISPER_MODEL_NAME,
+                        device="cpu",
+                        compute_type=WHISPER_COMPUTE_TYPE,
+                        cpu_threads=WHISPER_CPU_THREADS,
+                    )
+            except Exception as exc:
+                print(
+                    f"[voice-bridge] WARN: Failed to load Whisper on {WHISPER_DEVICE} ({exc}), falling back to CPU int8",
+                    flush=True,
+                )
+                _whisper_model = WhisperModel(
+                    WHISPER_MODEL_NAME,
+                    device="cpu",
+                    compute_type="int8",
+                    cpu_threads=WHISPER_CPU_THREADS,
+                )
             _whisper_loaded = True
     return _whisper_model
 
@@ -550,7 +570,7 @@ def transcribe_local(wav_path: str, source_lang: str) -> dict:
             "vi": "",
             "en": "",
             "duration_sec": round(duration, 2),
-            "engine": f"Local Faster-Whisper ({WHISPER_MODEL_NAME}, {WHISPER_COMPUTE_TYPE})",
+            "engine": f"Local Faster-Whisper ({WHISPER_MODEL_NAME}, {WHISPER_DEVICE}/{WHISPER_COMPUTE_TYPE})",
         }
 
     if detected == "vi":
@@ -575,7 +595,7 @@ def transcribe_local(wav_path: str, source_lang: str) -> dict:
         "vi": vi_text,
         "en": en_text,
         "duration_sec": round(duration, 2),
-        "engine": f"Local Faster-Whisper ({WHISPER_MODEL_NAME}, {WHISPER_COMPUTE_TYPE})",
+        "engine": f"Local Faster-Whisper ({WHISPER_MODEL_NAME}, {WHISPER_DEVICE}/{WHISPER_COMPUTE_TYPE})",
     }
 
 
@@ -1156,6 +1176,8 @@ async def system_status(user: dict[str, Any] = Depends(require_user)):
         "status": "ok",
         "version": "3.0.0",
         "local_model": WHISPER_MODEL_NAME,
+        "local_device": WHISPER_DEVICE,
+        "local_compute_type": WHISPER_COMPUTE_TYPE,
         "local_model_loaded": _whisper_loaded,
         "server_has_groq_key": bool(DEFAULT_GROQ_KEY),
         "server_has_gemini_key": bool(DEFAULT_GEMINI_KEY),

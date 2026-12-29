@@ -1,0 +1,28 @@
+# NVIDIA GPU overlay for Home Server (RTX 3060 12GB + Whisper large-v3)
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build voice-bridge
+# Or add to .env:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml
+
+services:
+  voice-bridge:
+    build:
+      context: .
+      args:
+        ENABLE_CUDA: "true"
+    environment:
+      - WHISPER_MODEL=${WHISPER_MODEL:-large-v3}
+      - WHISPER_DEVICE=${WHISPER_DEVICE:-cuda}
+      - WHISPER_COMPUTE_TYPE=${WHISPER_COMPUTE_TYPE:-float16}
+      - WHISPER_CPU_THREADS=${WHISPER_CPU_THREADS:-4}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    cpus: "4.0"
+    mem_limit: 6g
+    healthcheck:
+      start_period: 30s

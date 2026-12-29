@@ -1,12 +1,40 @@
-name: Deploy Voice Bridge to Solare VPS
+name: CI & Deploy Voice Bridge
 
 on:
   push:
     branches: ["main"]
   workflow_dispatch:
+    inputs:
+      deploy_solare:
+        description: "Manually deploy to Solare VPS (CPU mode)"
+        type: boolean
+        default: false
 
 jobs:
-  deploy:
+  ci:
+    name: Validate Python & Compose Config
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Check Python syntax
+        run: python -m py_compile app/main.py app/auth.py
+
+      - name: Validate Docker Compose files
+        run: |
+          docker compose -f docker-compose.yml config -q
+          docker compose -f docker-compose.yml -f docker-compose.gpu.yml config -q
+
+  deploy-solare:
+    name: Manual Deploy to Solare VPS
+    needs: ci
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_solare == true
     runs-on: ubuntu-latest
     steps:
       - name: Deploy /opt/voice-bridge via SSH
