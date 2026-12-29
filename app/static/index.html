@@ -372,6 +372,31 @@
         </div>
       </div>
 
+      <div class="api-key-box" id="localGpuBox">
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap:12px;">
+          <div>
+            <label class="field-label" for="localModelSelect">Model Whisper nội bộ (GPU / CPU)</label>
+            <select class="text-input" id="localModelSelect" style="width:100%;">
+              <option value="large-v3">Whisper large-v3 (Chuẩn nhất · Đa ngôn ngữ)</option>
+              <option value="erax-wow-turbo">EraX-WoW-Turbo v1.1 (Chuyên Việt–Anh · Siêu nhanh)</option>
+              <option value="phowhisper-large">VinAI PhoWhisper-large (Chuyên Tiếng Việt 3 miền)</option>
+              <option value="large-v3-turbo">Whisper large-v3-turbo (Nhanh x2.5 · Đa ngôn ngữ)</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="hotwordsInput">Từ điển thuật ngữ / Hotwords (chống nghe nhầm)</label>
+            <input type="text" class="text-input" style="width:100%;" id="hotwordsInput" placeholder="VD: C#, OOP, Docker, PostgreSQL, Cloudflare, Mebisoft..." autocomplete="off" />
+          </div>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:8px;">
+          <span class="hint" style="margin:0;">Mẫu nhanh:</span>
+          <button type="button" class="btn-sm" id="presetItBtn">💻 IT / Dev</button>
+          <button type="button" class="btn-sm" id="presetBizBtn">🏢 Họp công ty</button>
+          <button type="button" class="btn-sm" id="clearHotwordsBtn">✖ Xóa</button>
+          <span class="hint" style="margin:0 0 0 auto;">Đã bật lọc chống lặp câu. Lần đầu đổi model mới máy sẽ tự tải cache (~1.5–3 GB), lần sau nạp ~2s.</span>
+        </div>
+      </div>
+
       <div class="api-key-box" id="apiKeyBox">
         <label class="field-label" id="apiKeyLabel">API Key (lưu ngay trên trình duyệt)</label>
         <div class="api-key-row">
@@ -556,8 +581,10 @@
 
   <script>
     let currentUser = null;
-    let currentMode = localStorage.getItem('vb_mode') || 'groq';
+    let currentMode = localStorage.getItem('vb_mode') || 'local';
     let currentLang = localStorage.getItem('vb_lang') || 'auto';
+    let currentLocalModel = localStorage.getItem('vb_local_model') || 'large-v3';
+    let currentHotwords = localStorage.getItem('vb_hotwords') || '';
     let chunkSeconds = parseInt(localStorage.getItem('vb_chunk_sec') || '120', 10);
     let serverHasKey = { groq: false, gemini: false };
 
@@ -586,6 +613,9 @@
     const queueStatus = document.getElementById('queueStatus');
     const timerEl = document.getElementById('timer');
     const liveDraftEl = document.getElementById('liveDraft');
+    const localGpuBox = document.getElementById('localGpuBox');
+    const localModelSelect = document.getElementById('localModelSelect');
+    const hotwordsInput = document.getElementById('hotwordsInput');
     const apiKeyBox = document.getElementById('apiKeyBox');
     const apiKeyLabel = document.getElementById('apiKeyLabel');
     const apiKeyInput = document.getElementById('apiKeyInput');
@@ -849,7 +879,11 @@
       );
       if (currentMode === 'local') {
         apiKeyBox.classList.remove('show');
+        localGpuBox.classList.add('show');
+        localModelSelect.value = currentLocalModel;
+        hotwordsInput.value = currentHotwords;
       } else {
+        localGpuBox.classList.remove('show');
         apiKeyBox.classList.add('show');
         apiKeyInput.value = localStorage.getItem('vb_key_' + currentMode) || '';
         const hasSrv = Boolean(serverHasKey[currentMode]);
@@ -887,6 +921,29 @@
       const btn = document.getElementById('saveKeyBtn');
       btn.textContent = 'Đã lưu ✓';
       setTimeout(() => btn.textContent = 'Lưu Key', 1300);
+    });
+    localModelSelect.addEventListener('change', () => {
+      currentLocalModel = localModelSelect.value;
+      localStorage.setItem('vb_local_model', currentLocalModel);
+    });
+    hotwordsInput.addEventListener('input', () => {
+      currentHotwords = hotwordsInput.value;
+      localStorage.setItem('vb_hotwords', currentHotwords);
+    });
+    document.getElementById('presetItBtn').addEventListener('click', () => {
+      currentHotwords = 'C#, ASP.NET Core, OOP, Docker, PostgreSQL, Cloudflare, API, Frontend, Backend, Next.js, GitHub, CI/CD, Inheritance, Polymorphism, Encapsulation, Abstraction, code';
+      hotwordsInput.value = currentHotwords;
+      localStorage.setItem('vb_hotwords', currentHotwords);
+    });
+    document.getElementById('presetBizBtn').addEventListener('click', () => {
+      currentHotwords = 'Mebisoft, BOD, HR, KPI, OKR, sprint, deploy, deadline, review, feedback, khách hàng, dự án';
+      hotwordsInput.value = currentHotwords;
+      localStorage.setItem('vb_hotwords', currentHotwords);
+    });
+    document.getElementById('clearHotwordsBtn').addEventListener('click', () => {
+      currentHotwords = '';
+      hotwordsInput.value = '';
+      localStorage.setItem('vb_hotwords', '');
     });
 
     function showError(msg) { errorBanner.textContent = '⚠️ ' + msg; errorBanner.classList.add('show'); }
@@ -996,6 +1053,10 @@
         fd.append('file', item.blob, 'segment.webm');
         fd.append('mode', currentMode);
         fd.append('source_lang', currentLang);
+        if (currentMode === 'local') {
+          fd.append('local_model', currentLocalModel);
+          if (currentHotwords.trim()) fd.append('hotwords', currentHotwords.trim());
+        }
         if (item.recId) fd.append('recording_id', item.recId);
         fd.append('segment_label', item.label);
 
@@ -1143,6 +1204,10 @@
         initFd.append('filename', file.name);
         initFd.append('mode', currentMode);
         initFd.append('source_lang', currentLang);
+        if (currentMode === 'local') {
+          initFd.append('local_model', currentLocalModel);
+          if (currentHotwords.trim()) initFd.append('hotwords', currentHotwords.trim());
+        }
         initFd.append('segment_sec', String(chunkSeconds));
         initFd.append('save_to_vault', 'true');
 
@@ -1578,7 +1643,18 @@
         const r = await fetch('/api/status');
         if (r.status === 401) { bootstrapAuth(); return; }
         const d = await r.json();
-        document.getElementById('healthText').textContent = `v${d.version} · Whisper ${d.local_model}`;
+        const devTag = d.local_device ? ` (${String(d.local_device).toUpperCase()})` : '';
+        document.getElementById('healthText').textContent = `v${d.version} · ${d.local_model}${devTag}`;
+        if (Array.isArray(d.local_models) && d.local_models.length > 0) {
+          const validKeys = d.local_models.map(m => m.key);
+          if (!validKeys.includes(currentLocalModel)) {
+            currentLocalModel = d.local_default_model || validKeys[0];
+          }
+          localModelSelect.innerHTML = d.local_models
+            .map(m => `<option value="${escapeHtml(m.key)}">${escapeHtml(m.label)}</option>`)
+            .join('');
+          localModelSelect.value = currentLocalModel;
+        }
         document.getElementById('tmpUsageText').textContent = `${d.storage_used_mb} MB`;
         serverHasKey.groq = Boolean(d.server_has_groq_key);
         serverHasKey.gemini = Boolean(d.server_has_gemini_key);

@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import gc
 import json
 import os
 import shutil
@@ -43,6 +44,37 @@ WHISPER_MODEL_NAME = os.getenv("WHISPER_MODEL", "small")
 WHISPER_DEVICE = os.getenv("WHISPER_DEVICE", "cpu").strip().lower()
 WHISPER_COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE_TYPE", "int8")
 WHISPER_CPU_THREADS = int(os.getenv("WHISPER_CPU_THREADS", "2"))
+DEFAULT_WHISPER_HOTWORDS = os.getenv("WHISPER_HOTWORDS", "").strip()
+DEFAULT_WHISPER_PROMPT = os.getenv("WHISPER_INITIAL_PROMPT", "").strip()
+
+LOCAL_MODEL_PRESETS: dict[str, dict[str, str]] = {
+    "large-v3": {
+        "repo": "large-v3",
+        "label": "Whisper large-v3 (Chuẩn nhất · Đa ngôn ngữ)",
+        "lang_hint": "multi",
+    },
+    "erax-wow-turbo": {
+        "repo": "erax-ai/EraX-WoW-Turbo-V1.1-CT2",
+        "label": "EraX-WoW-Turbo v1.1 (Chuyên Việt–Anh · Siêu nhanh)",
+        "lang_hint": "vi-en",
+    },
+    "phowhisper-large": {
+        "repo": "kiendt/PhoWhisper-large-ct2",
+        "label": "VinAI PhoWhisper-large (Chuyên Tiếng Việt 3 miền)",
+        "lang_hint": "vi",
+    },
+    "large-v3-turbo": {
+        "repo": "deepdml/faster-whisper-large-v3-turbo-ct2",
+        "label": "Whisper large-v3-turbo (Nhanh x2.5 · Đa ngôn ngữ)",
+        "lang_hint": "multi",
+    },
+}
+
+DEFAULT_LOCAL_MODEL_KEY = (
+    WHISPER_MODEL_NAME
+    if WHISPER_MODEL_NAME in LOCAL_MODEL_PRESETS
+    else "large-v3"
+)
 DEFAULT_GROQ_KEY = os.getenv("GROQ_API_KEY", "").strip()
 DEFAULT_GEMINI_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 
@@ -72,6 +104,8 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 _whisper_lock = threading.Lock()
 _whisper_model = None
 _whisper_loaded = False
+_whisper_loaded_key = ""
+_whisper_loaded_repo = ""
 
 _jobs_lock = threading.Lock()
 _jobs: dict[str, dict[str, Any]] = {}
@@ -79,41 +113,68 @@ _jobs: dict[str, dict[str, Any]] = {}
 _rec_lock = threading.Lock()
 
 
-def get_whisper_model():
-    global _whisper_model, _whisper_loaded
-    if _whisper_model is not None:
-        return _whisper_model
-    with _whisper_lock:
-        if _whisper_model is None:
-            from faster_whisper import WhisperModel
+def resolve_local_model(model_key: Optional[str] = None) -> tuple[str, str]:
+    raw = (model_key or "").strip()
+    if not raw:
+        if WHISPER_MODEL_NAME in LOCAL_MODEL_PRESETS:
+            return WHISPER_MODEL_NAME, LOCAL_MODEL_PRESETS[WHISPER_MODEL_NAME]["repo"]
+        return WHISPER_MODEL_NAME, WHISPER_MODEL_NAME
+    if raw in LOCAL_MODEL_PRESETS:
+        return raw, LOCAL_MODEL_PRESETS[raw]["repo"]
+    # Allow fallback to env default if unknown key supplied
+    if WHISPER_MODEL_NAME in LOCAL_MODEL_PRESETS:
+        return WHISPER_MODEL_NAME, LOCAL_MODEL_PRESETS[WHISPER_MODEL_NAME]["repo"]
+    return WHISPER_MODEL_NAME, WHISPER_MODEL_NAME
 
-            try:
-                if WHISPER_DEVICE == "cuda":
-                    _whisper_model = WhisperModel(
-                        WHISPER_MODEL_NAME,
-                        device="cuda",
-                        compute_type=WHISPER_COMPUTE_TYPE,
-                    )
-                else:
-                    _whisper_model = WhisperModel(
-                        WHISPER_MODEL_NAME,
-                        device="cpu",
-                        compute_type=WHISPER_COMPUTE_TYPE,
-                        cpu_threads=WHISPER_CPU_THREADS,
-                    )
-            except Exception as exc:
-                print(
-                    f"[voice-bridge] WARN: Failed to load Whisper on {WHISPER_DEVICE} ({exc}), falling back to CPU int8",
-                    flush=True,
-                )
+
+def get_whisper_model(model_key: Optional[str] = None):
+    global _whisper_model, _whisper_loaded, _whisper_loaded_key, _whisper_loaded_repo
+    resolved_key, repo_id = resolve_local_model(model_key)
+    if _whisper_model is not None and _whisper_loaded_repo == repo_id:
+        return _whisper_model, resolved_key
+    with _whisper_lock:
+        if _whisper_model is not None and _whisper_loaded_repo == repo_id:
+            return _whisper_model, resolved_key
+        # Free previous GPU/CPU model cleanly before loading another preset
+        if _whisper_model is not None:
+            print(f"[voice-bridge] Switching Whisper model: {_whisper_loaded_key} -> {resolved_key} ({repo_id})", flush=True)
+            _whisper_model = None
+            _whisper_loaded = False
+            _whisper_loaded_key = ""
+            _whisper_loaded_repo = ""
+            gc.collect()
+
+        from faster_whisper import WhisperModel
+
+        try:
+            if WHISPER_DEVICE == "cuda":
                 _whisper_model = WhisperModel(
-                    WHISPER_MODEL_NAME,
+                    repo_id,
+                    device="cuda",
+                    compute_type=WHISPER_COMPUTE_TYPE,
+                )
+            else:
+                _whisper_model = WhisperModel(
+                    repo_id,
                     device="cpu",
-                    compute_type="int8",
+                    compute_type=WHISPER_COMPUTE_TYPE,
                     cpu_threads=WHISPER_CPU_THREADS,
                 )
-            _whisper_loaded = True
-    return _whisper_model
+        except Exception as exc:
+            print(
+                f"[voice-bridge] WARN: Failed to load Whisper '{repo_id}' on {WHISPER_DEVICE} ({exc}), falling back to CPU int8",
+                flush=True,
+            )
+            _whisper_model = WhisperModel(
+                repo_id,
+                device="cpu",
+                compute_type="int8",
+                cpu_threads=WHISPER_CPU_THREADS,
+            )
+        _whisper_loaded = True
+        _whisper_loaded_key = resolved_key
+        _whisper_loaded_repo = repo_id
+    return _whisper_model, resolved_key
 
 
 def format_timestamp(seconds: float) -> str:
@@ -547,21 +608,55 @@ def normalize_lang(lang: Optional[str]) -> str:
     return low
 
 
-def transcribe_local(wav_path: str, source_lang: str) -> dict:
-    model = get_whisper_model()
+def transcribe_local(
+    wav_path: str,
+    source_lang: str,
+    local_model: str = "",
+    hotwords: str = "",
+    initial_prompt: str = "",
+) -> dict:
+    model, used_key = get_whisper_model(local_model)
     lang_arg = None if source_lang == "auto" else source_lang
+    # PhoWhisper is fine-tuned specifically for Vietnamese; default to 'vi' on auto
+    if used_key == "phowhisper-large" and lang_arg is None:
+        lang_arg = "vi"
+
+    hw = (hotwords or DEFAULT_WHISPER_HOTWORDS).strip()[:400]
+    prompt = (initial_prompt or DEFAULT_WHISPER_PROMPT).strip()[:400]
+    if hw and not prompt:
+        prompt = f"Thuật ngữ và tên riêng: {hw}."
+    elif hw and prompt and hw not in prompt:
+        prompt = f"{prompt} Thuật ngữ: {hw}."[:500]
+
+    transcribe_kwargs: dict[str, Any] = {
+        "language": lang_arg,
+        "beam_size": 5,
+        "condition_on_previous_text": False,
+        "repetition_penalty": 1.1,
+        "no_repeat_ngram_size": 3,
+        "vad_filter": True,
+        "vad_parameters": {"min_silence_duration_ms": 400},
+    }
+    if prompt:
+        transcribe_kwargs["initial_prompt"] = prompt
+    if hw:
+        transcribe_kwargs["hotwords"] = hw
 
     with _whisper_lock:
-        segments, info = model.transcribe(
-            wav_path,
-            language=lang_arg,
-            beam_size=5,
-            vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": 400},
-        )
-        original_text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
-        detected = normalize_lang(getattr(info, "language", None) or source_lang)
+        try:
+            segments, info = model.transcribe(wav_path, **transcribe_kwargs)
+            original_text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+        except TypeError:
+            # Safe fallback if a model/version rejects hotwords or repetition args
+            transcribe_kwargs.pop("hotwords", None)
+            segments, info = model.transcribe(wav_path, **transcribe_kwargs)
+            original_text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+        detected = normalize_lang(getattr(info, "language", None) or lang_arg or source_lang)
         duration = float(getattr(info, "duration", 0.0) or 0.0)
+
+    engine_label = f"Local Whisper ({used_key}, {WHISPER_DEVICE}/{WHISPER_COMPUTE_TYPE})"
+    if hw:
+        engine_label += " + Glossary"
 
     if not original_text:
         return {
@@ -570,16 +665,21 @@ def transcribe_local(wav_path: str, source_lang: str) -> dict:
             "vi": "",
             "en": "",
             "duration_sec": round(duration, 2),
-            "engine": f"Local Faster-Whisper ({WHISPER_MODEL_NAME}, {WHISPER_DEVICE}/{WHISPER_COMPUTE_TYPE})",
+            "engine": engine_label,
         }
 
     if detected == "vi":
         vi_text = original_text
         en_text = translate_text(original_text, "vi", "en")
-        if not en_text:
+        if not en_text and used_key == "large-v3":
             with _whisper_lock:
                 tr_segments, _ = model.transcribe(
-                    wav_path, language="vi", task="translate", beam_size=5, vad_filter=True
+                    wav_path,
+                    language="vi",
+                    task="translate",
+                    beam_size=5,
+                    condition_on_previous_text=False,
+                    vad_filter=True,
                 )
                 en_text = " ".join(s.text.strip() for s in tr_segments if s.text.strip()).strip()
     elif detected == "en":
@@ -595,7 +695,7 @@ def transcribe_local(wav_path: str, source_lang: str) -> dict:
         "vi": vi_text,
         "en": en_text,
         "duration_sec": round(duration, 2),
-        "engine": f"Local Faster-Whisper ({WHISPER_MODEL_NAME}, {WHISPER_DEVICE}/{WHISPER_COMPUTE_TYPE})",
+        "engine": engine_label,
     }
 
 
@@ -771,7 +871,15 @@ async def transcribe_gemini(wav_path: str, source_lang: str, api_key: str) -> di
     }
 
 
-async def process_wav_by_mode(wav_path: str, mode: str, source_lang: str, api_key: str) -> dict:
+async def process_wav_by_mode(
+    wav_path: str,
+    mode: str,
+    source_lang: str,
+    api_key: str,
+    local_model: str = "",
+    hotwords: str = "",
+    initial_prompt: str = "",
+) -> dict:
     if mode == "groq":
         key = api_key or DEFAULT_GROQ_KEY
         if not key:
@@ -788,7 +896,7 @@ async def process_wav_by_mode(wav_path: str, mode: str, source_lang: str, api_ke
                 detail="Vui lòng nhập Gemini API Key (hoặc chuyển sang chế độ Nội bộ VPS).",
             )
         return await transcribe_gemini(wav_path, source_lang, key)
-    return await asyncio.to_thread(transcribe_local, wav_path, source_lang)
+    return await asyncio.to_thread(transcribe_local, wav_path, source_lang, local_model, hotwords, initial_prompt)
 
 
 # ================= TEMP JOB CLEANUP =================
@@ -873,6 +981,9 @@ async def _run_job_worker(job_id: str, api_key: str):
         job_dir = Path(job["job_dir"])
         mode = job["mode"]
         source_lang = job["source_lang"]
+        local_model = job.get("local_model", "")
+        hotwords = job.get("hotwords", "")
+        initial_prompt = job.get("initial_prompt", "")
         segment_sec = int(job["segment_sec"])
         save_to_vault = bool(job.get("save_to_vault", True))
         filename = job["filename"]
@@ -945,7 +1056,9 @@ async def _run_job_worker(job_id: str, api_key: str):
             label = f"[{format_timestamp(start_s)} - {format_timestamp(end_s)}]"
 
             try:
-                res = await process_wav_by_mode(str(chunk_path), mode, source_lang, api_key)
+                res = await process_wav_by_mode(
+                    str(chunk_path), mode, source_lang, api_key, local_model, hotwords, initial_prompt
+                )
             finally:
                 try:
                     if chunk_path.exists():
@@ -1175,10 +1288,15 @@ async def system_status(user: dict[str, Any] = Depends(require_user)):
     return {
         "status": "ok",
         "version": "3.0.0",
-        "local_model": WHISPER_MODEL_NAME,
+        "local_model": _whisper_loaded_key or DEFAULT_LOCAL_MODEL_KEY,
+        "local_default_model": DEFAULT_LOCAL_MODEL_KEY,
         "local_device": WHISPER_DEVICE,
         "local_compute_type": WHISPER_COMPUTE_TYPE,
         "local_model_loaded": _whisper_loaded,
+        "local_models": [
+            {"key": k, "label": v["label"], "repo": v["repo"], "lang_hint": v["lang_hint"]}
+            for k, v in LOCAL_MODEL_PRESETS.items()
+        ],
         "server_has_groq_key": bool(DEFAULT_GROQ_KEY),
         "server_has_gemini_key": bool(DEFAULT_GEMINI_KEY),
         "storage_used_mb": tmp_mb,
@@ -1395,6 +1513,9 @@ async def transcribe(
     file: UploadFile = File(...),
     mode: Literal["local", "groq", "gemini"] = Form("local"),
     source_lang: Literal["auto", "vi", "en"] = Form("auto"),
+    local_model: str = Form(""),
+    hotwords: str = Form(""),
+    initial_prompt: str = Form(""),
     recording_id: str = Form(""),
     segment_label: str = Form(""),
     x_api_key: Optional[str] = Header(default=None),
@@ -1418,7 +1539,15 @@ async def transcribe(
             f.write(raw_bytes)
 
         await asyncio.to_thread(convert_to_wav_16k, in_path, wav_path)
-        result = await process_wav_by_mode(wav_path, mode, source_lang, (x_api_key or "").strip())
+        result = await process_wav_by_mode(
+            wav_path,
+            mode,
+            source_lang,
+            (x_api_key or "").strip(),
+            local_model.strip(),
+            hotwords.strip(),
+            initial_prompt.strip(),
+        )
 
         if recording_id.strip():
             await asyncio.to_thread(
@@ -1444,6 +1573,9 @@ async def init_job(
     filename: str = Form(...),
     mode: Literal["local", "groq", "gemini"] = Form("local"),
     source_lang: Literal["auto", "vi", "en"] = Form("auto"),
+    local_model: str = Form(""),
+    hotwords: str = Form(""),
+    initial_prompt: str = Form(""),
     segment_sec: int = Form(DEFAULT_SEGMENT_SECONDS),
     save_to_vault: bool = Form(True),
     _: dict[str, Any] = Depends(require_user),
@@ -1462,6 +1594,9 @@ async def init_job(
         "filename": filename or "meeting.webm",
         "mode": mode,
         "source_lang": source_lang,
+        "local_model": local_model.strip(),
+        "hotwords": hotwords.strip(),
+        "initial_prompt": initial_prompt.strip(),
         "segment_sec": segment_sec,
         "save_to_vault": save_to_vault,
         "recording_id": "",
