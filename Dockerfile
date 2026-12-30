@@ -14,6 +14,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     curl \
+    libsndfile1 \
+    git \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -21,7 +23,10 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && \
     if [ "$ENABLE_CUDA" = "true" ]; then \
-      pip install --no-cache-dir nvidia-cublas-cu12 nvidia-cudnn-cu12; \
+      pip install --no-cache-dir nvidia-cublas-cu12 nvidia-cudnn-cu12 && \
+      pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cu126 && \
+      pip install --no-cache-dir "transformers>=5.19" safetensors soundfile soxr && \
+      pip install --no-cache-dir --no-deps git+https://github.com/qnguyen3/QUAN-Transcribe; \
     fi
 
 COPY app ./app

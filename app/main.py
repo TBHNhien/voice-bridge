@@ -47,27 +47,38 @@ WHISPER_COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE_TYPE", "int8")
 WHISPER_CPU_THREADS = int(os.getenv("WHISPER_CPU_THREADS", "2"))
 DEFAULT_WHISPER_HOTWORDS = os.getenv("WHISPER_HOTWORDS", "").strip()
 DEFAULT_WHISPER_PROMPT = os.getenv("WHISPER_INITIAL_PROMPT", "").strip()
+HF_TOKEN = os.getenv("HF_TOKEN", "").strip()
 
 LOCAL_MODEL_PRESETS: dict[str, dict[str, str]] = {
+    "quan-transcribe": {
+        "repo": "qnguyen3/QUAN-Transcribe-1.0",
+        "label": "⚡ QUAN-Transcribe 1.0 (Siêu nhanh x19 · Chuyên Việt · 0 ảo giác)",
+        "lang_hint": "vi",
+        "backend": "quan",
+    },
     "large-v3": {
         "repo": "large-v3",
         "label": "Whisper large-v3 (Chuẩn nhất · Đa ngôn ngữ)",
         "lang_hint": "multi",
+        "backend": "whisper",
     },
     "erax-wow-turbo": {
         "repo": "erax-ai/EraX-WoW-Turbo-V1.1-CT2",
         "label": "EraX-WoW-Turbo v1.1 (Chuyên Việt–Anh · Siêu nhanh)",
         "lang_hint": "vi-en",
+        "backend": "whisper",
     },
     "phowhisper-large": {
         "repo": "kiendt/PhoWhisper-large-ct2",
         "label": "VinAI PhoWhisper-large (Chuyên Tiếng Việt 3 miền)",
         "lang_hint": "vi",
+        "backend": "whisper",
     },
     "large-v3-turbo": {
         "repo": "deepdml/faster-whisper-large-v3-turbo-ct2",
         "label": "Whisper large-v3-turbo (Nhanh x2.5 · Đa ngôn ngữ)",
         "lang_hint": "multi",
+        "backend": "whisper",
     },
 }
 
@@ -107,11 +118,69 @@ _whisper_model = None
 _whisper_loaded = False
 _whisper_loaded_key = ""
 _whisper_loaded_repo = ""
+_quan_model = None
+_quan_device_used = ""
 
 _jobs_lock = threading.Lock()
 _jobs: dict[str, dict[str, Any]] = {}
 
 _rec_lock = threading.Lock()
+
+
+def _unload_quan_unlocked() -> None:
+    global _quan_model, _quan_device_used
+    if _quan_model is not None:
+        _quan_model = None
+        _quan_device_used = ""
+        gc.collect()
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+
+
+def _unload_whisper_unlocked() -> None:
+    global _whisper_model, _whisper_loaded, _whisper_loaded_key, _whisper_loaded_repo
+    if _whisper_model is not None:
+        _whisper_model = None
+        _whisper_loaded = False
+        _whisper_loaded_key = ""
+        _whisper_loaded_repo = ""
+        gc.collect()
+
+
+def get_quan_model():
+    global _quan_model, _quan_device_used, _whisper_loaded, _whisper_loaded_key, _whisper_loaded_repo
+    if _quan_model is not None:
+        return _quan_model, _quan_device_used
+    with _whisper_lock:
+        if _quan_model is not None:
+            return _quan_model, _quan_device_used
+        _unload_whisper_unlocked()
+        try:
+            import torch
+            from quan_transcribe import QuanTranscribe
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Server chưa cài gói QUAN-Transcribe / PyTorch CUDA: {exc}",
+            )
+        target_dev = "cuda" if (WHISPER_DEVICE == "cuda" and torch.cuda.is_available()) else "cpu"
+        repo_id = LOCAL_MODEL_PRESETS["quan-transcribe"]["repo"]
+        print(f"[voice-bridge] Loading QUAN-Transcribe-1.0 ({repo_id}) on {target_dev}...", flush=True)
+        _quan_model = QuanTranscribe.from_pretrained(
+            repo_id,
+            device=target_dev,
+            token=HF_TOKEN or True,
+        )
+        _quan_device_used = target_dev
+        _whisper_loaded = True
+        _whisper_loaded_key = "quan-transcribe"
+        _whisper_loaded_repo = repo_id
+    return _quan_model, _quan_device_used
 
 
 def resolve_local_model(model_key: Optional[str] = None) -> tuple[str, str]:
@@ -137,13 +206,10 @@ def get_whisper_model(model_key: Optional[str] = None):
         if _whisper_model is not None and _whisper_loaded_repo == repo_id:
             return _whisper_model, resolved_key
         # Free previous GPU/CPU model cleanly before loading another preset
+        _unload_quan_unlocked()
         if _whisper_model is not None:
             print(f"[voice-bridge] Switching Whisper model: {_whisper_loaded_key} -> {resolved_key} ({repo_id})", flush=True)
-            _whisper_model = None
-            _whisper_loaded = False
-            _whisper_loaded_key = ""
-            _whisper_loaded_repo = ""
-            gc.collect()
+            _unload_whisper_unlocked()
 
         from faster_whisper import WhisperModel
 
@@ -629,6 +695,46 @@ def _strip_whisper_hallucinations(text: str) -> str:
     return cleaned
 
 
+def _transcribe_quan_local(wav_path: str) -> dict:
+    asr, dev = get_quan_model()
+    duration = 0.0
+    try:
+        import soundfile as sf
+
+        duration = float(sf.info(wav_path).duration or 0.0)
+    except Exception:
+        pass
+
+    with _whisper_lock:
+        raw_text = asr.transcribe(wav_path, batch_seconds=180.0)
+    if isinstance(raw_text, list):
+        original_text = " ".join(str(x).strip() for x in raw_text if str(x).strip()).strip()
+    else:
+        original_text = str(raw_text or "").strip()
+
+    dtype_lbl = "bf16" if dev == "cuda" else "fp32"
+    engine_label = f"QUAN-Transcribe 1.0 ({dev}/{dtype_lbl})"
+    if not original_text:
+        return {
+            "detected_language": "vi",
+            "original_text": "",
+            "vi": "",
+            "en": "",
+            "duration_sec": round(duration, 2),
+            "engine": engine_label,
+        }
+
+    en_text = translate_text(original_text, "vi", "en")
+    return {
+        "detected_language": "vi",
+        "original_text": original_text,
+        "vi": original_text,
+        "en": en_text,
+        "duration_sec": round(duration, 2),
+        "engine": engine_label,
+    }
+
+
 def transcribe_local(
     wav_path: str,
     source_lang: str,
@@ -636,6 +742,9 @@ def transcribe_local(
     hotwords: str = "",
     initial_prompt: str = "",
 ) -> dict:
+    resolved_key, _ = resolve_local_model(local_model)
+    if resolved_key == "quan-transcribe":
+        return _transcribe_quan_local(wav_path)
     model, used_key = get_whisper_model(local_model)
     lang_arg = None if source_lang == "auto" else source_lang
     # PhoWhisper is fine-tuned specifically for Vietnamese; default to 'vi' on auto
